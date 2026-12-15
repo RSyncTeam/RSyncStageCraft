@@ -493,7 +493,7 @@ jobs:
       working-directory: source
       run: |
         $ErrorActionPreference = 'Stop'
-        $repo = 'https://github.com/RSyncTeam/RSyncStageCraft-Plugin'
+        $repo = 'https://github.com/RSyncTeam/RSyncStageCraft'
         $version = '1.0.0.0'
         if ($env:EVENT_SHA -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing event commit' }
         $files = @('Glamourer.Api.dll','Penumbra.Api.dll','RSyncStageCraft.dll','RSyncStageCraft.pdb',

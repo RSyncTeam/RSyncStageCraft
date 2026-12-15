@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <Version>1.0.0.0</Version>
+    <Author>RSyncTeam</Author>
+    <Name>RSyncStageCraft</Name>
+    <Punchline>Build and share scenes with a friend.</Punchline>
+    <Description>Place actors, arrange furniture and lights, and share looks in a scene that stays in sync across two players. Requires a compatible RSyncStageCraft server.</Description>
+    <RepoUrl>https://github.com/RSyncTeam/RSyncStageCraft</RepoUrl>
+    <Tags>sync;stagecraft;penumbra;glamourer;furnishing;networking</Tags>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Copyright>Copyright (C) 2026 RSyncTeam</Copyright>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <!-- Development diagnostics exist only in Debug builds. Release never
+       defines this. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+    <DefineConstants>$(DefineConstants);RSC_DEVELOPMENT</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Pinned LuminaSupplemental BNpcLink (GPL-3.0); see Data/BNpcLink.LICENSE. -->
+    <EmbeddedResource Include="Data\BNpcLink.csv" LogicalName="RSyncStageCraft.Data.BNpcLink.csv" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\RSyncStageCraft.Client\RSyncStageCraft.Client.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Glamourer.Api" Version="[2.8.2]" />
+    <PackageReference Include="Penumbra.Api" Version="[5.15.1]" />
+  </ItemGroup>
+  <!-- Keep the licence texts and attribution together in the package.
+       SOURCE.txt stays at the root alongside the plugin manifest. -->
+  <ItemGroup>
+    <None Include="..\..\LICENSE" Link="licenses\LICENSE" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Data\BNpcLink.LICENSE" Link="licenses\BNpcLink.LICENSE" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\THIRD-PARTY-NOTICES.md" Link="licenses\THIRD-PARTY-NOTICES.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="WriteSourceNotice" AfterTargets="CopyFilesToOutputDirectory">
+    <Exec Command="git rev-parse HEAD" ConsoleToMSBuild="true" StandardOutputImportance="low" StandardErrorImportance="low" IgnoreExitCode="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="RscSourceCommit" />
+    </Exec>
+    <!-- Only a full commit id is written; anything else (no git, an error) becomes "unknown". -->
+    <PropertyGroup>
+      <RscSourceCommit Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RscSourceCommit)', '^[0-9a-f]{40}$'))">unknown</RscSourceCommit>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(OutDir)SOURCE.txt" Overwrite="true" WriteOnlyWhenDifferent="true"
+      Lines="RSyncStageCraft source code: https://github.com/RSyncTeam/RSyncStageCraft;Commit: $(RscSourceCommit);Licence: AGPL-3.0-only (see licenses/LICENSE), with the parts listed in licenses/THIRD-PARTY-NOTICES.md" />
+  </Target>
+</Project>
