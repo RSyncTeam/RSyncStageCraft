@@ -1,0 +1,569 @@
+name: Build
+
+# Branch protection expects build (Release) and build (Debug). Keep both names stable.
+# Only pull requests may cancel a running build. Pending runs can still be replaced.
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  SOLUTION: RSyncStageCraft-Client.slnx
+  EVENT_SHA: ${{ github.sha }}
+  DOTNET_SDK: 10.0.404
+  # Dalamud 15.0.3.7, pinned to one file of goatcorp/dalamud-distrib and
+  # checked against its SHA-256 before use.
+  DALAMUD_URL: https://raw.githubusercontent.com/goatcorp/dalamud-distrib/b59ce28c39e8da57b8d9becac07cca8faf138350/latest.zip
+  DALAMUD_SHA256: 82d3efad4615d4b40fdabd458132473d6b69e341cd700293a6bb3ff2b5b77547
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [ Release, Debug ]
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: source
+
+    steps:
+    # Build the event SHA, including the merge result for a pull request.
+    - name: Check out the event's commit
+      uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      with:
+        path: source
+        persist-credentials: false
+
+    - name: Verify the source identity
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $head = (git rev-parse HEAD).Trim()
+        $tree = (git rev-parse 'HEAD^{tree}').Trim()
+        if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '^[0-9a-f]{40}$' -or $head -cne $env:EVENT_SHA) { Write-Host "::error title=Source::HEAD is $head, not the event's commit"; exit 1 }
+        $dirty = git status --porcelain --untracked-files=all
+        if ($LASTEXITCODE -ne 0 -or $dirty) { Write-Host "::error title=Source::the checkout is not clean"; exit 1 }
+        Write-Host "::notice title=Tested source ${{ matrix.configuration }}::commit $head, tree $tree (event $env:GITHUB_EVENT_NAME, ref $env:GITHUB_REF)"
+
+    # The failed-test summary's redaction is checked on this runner, with its
+    # own paths and names, before anything is built. A failure here fails the
+    # job, and no summary is written for it.
+    - name: Check the failed-test summary's redaction
+      id: redaction
+      shell: pwsh
+      run: ./.github/scripts/FailedTestSummary.Checks.ps1
+
+    # Pin the SDK in the parent folder so dotnet finds global.json without modifying the checkout.
+    - name: Pin the SDK
+      shell: pwsh
+      working-directory: ${{ github.workspace }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $pin = Join-Path $env:GITHUB_WORKSPACE 'global.json'
+        if (Test-Path -LiteralPath $pin) { Write-Host "::error title=SDK pin::global.json already exists in the workspace"; exit 1 }
+        if (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'source\global.json')) { Write-Host "::error title=SDK pin::the source has a global.json"; exit 1 }
+        $text = '{ "sdk": { "version": "' + $env:DOTNET_SDK + '", "rollForward": "disable", "allowPrerelease": false } }'
+        $stream = [IO.File]::Open($pin, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try { $bytes = [Text.UTF8Encoding]::new($false).GetBytes($text); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+        $back = Get-Content -LiteralPath $pin -Raw | ConvertFrom-Json
+        if ($back.sdk.version -ne $env:DOTNET_SDK -or $back.sdk.rollForward -ne 'disable' -or $back.sdk.allowPrerelease -ne $false) {
+          Write-Host "::error title=SDK pin::global.json does not read back as written"; exit 1 }
+        $hash = (Get-FileHash -LiteralPath $pin -Algorithm SHA256).Hash.ToLowerInvariant()
+        Write-Host "::notice title=SDK pin::global.json in the workspace: $($env:DOTNET_SDK), rollForward disable, allowPrerelease false (SHA-256 $hash)"
+
+    - name: Install .NET
+      uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+      with:
+        dotnet-version: ${{ env.DOTNET_SDK }}
+
+    # Restore and packaging run from different directories. Check SDK selection in both.
+    - name: Verify the SDK
+      shell: pwsh
+      working-directory: source
+      run: |
+        $sdk = (dotnet --version).Trim()
+        if ($sdk -ne $env:DOTNET_SDK) { Write-Host "::error title=SDK::dotnet --version is $sdk"; exit 1 }
+        Push-Location -LiteralPath $env:GITHUB_WORKSPACE
+        try { $rootSdk = (dotnet --version).Trim() } finally { Pop-Location }
+        if ($rootSdk -ne $env:DOTNET_SDK) { Write-Host "::error title=SDK::dotnet --version in the workspace is $rootSdk"; exit 1 }
+        Write-Host "::notice title=SDK::$sdk (source and workspace)"
+
+    - name: Download Dalamud
+      shell: pwsh
+      run: |
+        Invoke-WebRequest -Uri $env:DALAMUD_URL -OutFile "$env:RUNNER_TEMP\dalamud.zip"
+        $hash = (Get-FileHash "$env:RUNNER_TEMP\dalamud.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($hash -ne $env:DALAMUD_SHA256) { Write-Host "::error title=Dalamud::unexpected SHA-256 $hash"; exit 1 }
+        Expand-Archive -Force "$env:RUNNER_TEMP\dalamud.zip" "$env:AppData\XIVLauncher\addon\Hooks\dev"
+        Remove-Item "$env:RUNNER_TEMP\dalamud.zip"
+
+    - name: Restore
+      run: dotnet restore ${{ env.SOLUTION }} --locked-mode
+
+    # Keep the build log local to the runner for warning validation.
+    - name: Build
+      shell: pwsh
+      run: |
+        $log = Join-Path $env:RUNNER_TEMP 'build-${{ matrix.configuration }}.log'
+        dotnet build $env:SOLUTION --configuration ${{ matrix.configuration }} --no-restore -tl:off > $log 2>&1
+        $code = $LASTEXITCODE
+        Write-Host "::notice title=Build::exit $code"
+        exit $code
+
+    - name: Test
+      shell: pwsh
+      run: |
+        dotnet test $env:SOLUTION --configuration ${{ matrix.configuration }} --no-build --no-restore --verbosity quiet --logger trx --results-directory TestResults --blame-hang --blame-hang-timeout 10m --blame-hang-dump-type none *> "$env:RUNNER_TEMP/test-console.log"
+        $code = $LASTEXITCODE
+        Get-ChildItem TestResults -Filter *.trx -Recurse | ForEach-Object {
+          [xml]$trx = Get-Content -LiteralPath $_.FullName
+          $c = $trx.TestRun.ResultSummary.Counters
+          Write-Host "::notice title=Tests ${{ matrix.configuration }}::total=$($c.total) passed=$($c.passed) failed=$($c.failed)"
+        }
+        exit $code
+
+    # Check the gate against its fixtures before reading the real logs and TRX files.
+    # Require the single accepted xUnit2029 and exactly three complete suites with the tracked
+    # totals and no skipped tests. Never upload the raw test results.
+    - name: Gate the warnings and test results
+      shell: pwsh
+      env:
+        CONFIGURATION: ${{ matrix.configuration }}
+        BUILD_LOG: ${{ runner.temp }}\build-${{ matrix.configuration }}.log
+      run: |
+        $ErrorActionPreference = 'Stop'
+        function Fail([string] $message) { Write-Host "::error title=Gate $($env:CONFIGURATION)::$message"; exit 1 }
+        $accepted = '(?i)^(?:.*[\\/])?tests[\\/]RSyncStageCraft\.Plugin\.Tests[\\/]ReleaseDebugSeparationTests\.cs\(108,9\): warning xUnit2029: '
+        $anyWarning = '(?i)(^|[\s:])warning(\s+[A-Za-z]+[0-9]+)?\s*:'
+        function Get-WarningProblem([string[]] $lines) {
+          $found = @($lines | Where-Object { $_ -match $anyWarning } | ForEach-Object { ($_ -replace '\s+\[[^\]]*\]\s*$', '').Trim() } | Sort-Object -Unique)
+          foreach ($line in $found) {
+            if ($line -notmatch $accepted) {
+              $code = if ($line -match '(?i)warning\s+([A-Za-z]+[0-9]+)') { $Matches[1] } else { 'without a code' }
+              $leaf = if ($line -match '([^\\/]+)\(\d+,\d+\)') { $Matches[1] } else { 'no file' }
+              return "unexpected warning $code ($leaf)" } }
+          if ($found.Count -ne 1) { return "the accepted xUnit2029 warning was found $($found.Count) time(s) (distinct)" }
+          return $null }
+        function Get-TrxProblem([string] $directory, [hashtable] $expected) {
+          $files = @(Get-ChildItem -LiteralPath $directory -Filter *.trx -Recurse -File)
+          if ($files.Count -ne $expected.Count) { return "$($files.Count) TRX file(s), expected $($expected.Count)" }
+          $seen = @{}
+          foreach ($file in $files) {
+            try { [xml] $trx = Get-Content -LiteralPath $file.FullName -Raw } catch { return 'a TRX file could not be read as XML' }
+            $summary = $trx.SelectSingleNode("/*[local-name()='TestRun']/*[local-name()='ResultSummary']")
+            $counters = $trx.SelectSingleNode("/*[local-name()='TestRun']/*[local-name()='ResultSummary']/*[local-name()='Counters']")
+            if ($null -eq $summary -or $null -eq $counters) { return 'a TRX file has no counters' }
+            $definitions = @($trx.SelectNodes("/*[local-name()='TestRun']/*[local-name()='TestDefinitions']/*[local-name()='UnitTest']"))
+            $results = @($trx.SelectNodes("//*[local-name()='UnitTestResult']"))
+            if ($definitions.Count -eq 0 -or $results.Count -eq 0) { return 'a TRX file holds no tests' }
+            $suites = @($definitions | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension([string] $_.GetAttribute('storage')) } | Sort-Object -Unique)
+            if ($suites.Count -ne 1 -or [string]::IsNullOrEmpty($suites[0])) { return "a TRX file holds $($suites.Count) suite(s)" }
+            $suite = $suites[0]
+            $key = @($expected.Keys | Where-Object { $_ -eq $suite })
+            if ($key.Count -ne 1) { return "unexpected suite $suite" }
+            if ($seen.ContainsKey($key[0])) { return "suite $($key[0]) has more than one TRX file" }
+            $seen[$key[0]] = $true
+            $want = [string] $expected[$key[0]]
+            if ($summary.GetAttribute('outcome') -cne 'Completed') { return "$($key[0]): the run summary is '$($summary.GetAttribute('outcome'))'" }
+            $entries = @($trx.SelectNodes("/*[local-name()='TestRun']/*[local-name()='Results']/*"))
+            foreach ($entry in $entries) { if ($entry.LocalName -cne 'UnitTestResult') { return "$($key[0]): a result entry is a $($entry.LocalName)" } }
+            if ($entries.Count -ne [int] $want -or $results.Count -ne [int] $want) {
+              return "$($key[0]): $($entries.Count) result entries ($($results.Count) in all), expected $want" }
+            foreach ($name in 'total', 'executed', 'passed') {
+              if ($counters.GetAttribute($name) -ne $want) { return "$($key[0]): $name is '$($counters.GetAttribute($name))', expected $want" } }
+            if ($counters.GetAttribute('failed') -ne '0') { return "$($key[0]): failed is '$($counters.GetAttribute('failed'))'" }
+            foreach ($name in 'error', 'timeout', 'aborted', 'inconclusive', 'passedButRunAborted', 'notRunnable', 'notExecuted', 'disconnected', 'warning', 'inProgress', 'pending') {
+              $value = $counters.GetAttribute($name)
+              if ($value -ne '' -and $value -ne '0') { return "$($key[0]): $name is '$value'" } }
+            $ids = @{}
+            foreach ($definition in $definitions) { $ids[[string] $definition.GetAttribute('id')] = $true }
+            $executions = @{}
+            foreach ($result in $results) {
+              if ($result.GetAttribute('outcome') -cne 'Passed') { return "$($key[0]): a result is '$($result.GetAttribute('outcome'))'" }
+              if (-not $ids.ContainsKey([string] $result.GetAttribute('testId'))) { return "$($key[0]): a result names no test definition" }
+              $execution = [string] $result.GetAttribute('executionId')
+              if ($execution -eq '' -or $executions.ContainsKey($execution)) { return "$($key[0]): a result is missing or repeats its execution id" }
+              $executions[$execution] = $true } }
+          return $null }
+        $suiteNames = @('RSyncStageCraft.Client.Tests', 'RSyncStageCraft.Protocol.Tests', 'RSyncStageCraft.Plugin.Tests')
+        function Read-ExpectedTotals([string] $path, [string] $configuration) {
+          if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return 'the totals file is missing' }
+          try { $text = [IO.File]::ReadAllText($path, [Text.UTF8Encoding]::new($false, $true)) } catch { return 'the totals file could not be read as UTF-8' }
+          try { $document = [System.Text.Json.JsonDocument]::Parse($text) } catch { return 'the totals file is not valid JSON' }
+          try {
+            $root = $document.RootElement
+            if ($root.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) { return 'the totals file is not a JSON object' }
+            $top = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            $chosen = $null
+            foreach ($property in $root.EnumerateObject()) {
+              if (-not $top.Add($property.Name)) { return "the totals file repeats '$($property.Name)'" }
+              switch -CaseSensitive ($property.Name) {
+                'format' {
+                  if ($property.Value.ValueKind -ne [System.Text.Json.JsonValueKind]::String -or $property.Value.GetString() -cne 'rsc-test-totals 1') { return 'the totals file has the wrong format' } }
+                { $_ -cin 'Release', 'Debug' } {
+                  if ($property.Value.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) { return "the totals for $($property.Name) are not an object" }
+                  $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                  $values = @{}
+                  foreach ($entry in $property.Value.EnumerateObject()) {
+                    if (-not $seen.Add($entry.Name)) { return "the totals for $($property.Name) repeat '$($entry.Name)'" }
+                    if ($entry.Name -cnotin $suiteNames) { return "the totals for $($property.Name) name an unexpected suite" }
+                    $raw = $entry.Value.GetRawText()
+                    if ($entry.Value.ValueKind -ne [System.Text.Json.JsonValueKind]::Number -or $raw -cnotmatch '^[1-9][0-9]{0,8}$') {
+                      return "the total for $($entry.Name) in $($property.Name) is not a positive whole number" }
+                    $values[$entry.Name] = $raw }
+                  foreach ($name in $suiteNames) { if (-not $values.ContainsKey($name)) { return "the totals for $($property.Name) miss $name" } }
+                  if ($property.Name -ceq $configuration) { $chosen = $values } }
+                default { return "the totals file has an unexpected entry '$($property.Name)'" } } }
+            foreach ($name in 'format', 'Release', 'Debug') { if (-not $top.Contains($name)) { return "the totals file has no '$name'" } }
+            if ($null -eq $chosen) { return "the totals file has no totals for '$configuration'" }
+            return $chosen }
+          finally { $document.Dispose() } }
+        $fixtures = Join-Path $env:RUNNER_TEMP 'gate-fixtures'
+        if (Test-Path -LiteralPath $fixtures) { Fail 'the fixture folder already exists' }
+        function New-Trx([string] $folder, [string] $suite, [int] $count, [string] $skipOutcome = '', [hashtable] $override = @{}) {
+          New-Item -ItemType Directory -Force -Path $folder | Out-Null
+          $storage = "d:\a\x\tests\$suite\bin\release\net10.0\$($suite.ToLowerInvariant()).dll"
+          $definitions = ''; $results = ''
+          for ($i = 1; $i -le $count; $i++) {
+            $outcome = if ($skipOutcome -ne '' -and $i -eq $count) { $skipOutcome } else { 'Passed' }
+            $definitions += "<UnitTest name=`"T$i`" storage=`"$storage`" id=`"$suite-$i`" />"
+            $results += "<UnitTestResult executionId=`"e-$suite-$i`" testId=`"$suite-$i`" testName=`"T$i`" outcome=`"$outcome`" />" }
+          $passed = if ($skipOutcome -ne '') { $count - 1 } else { $count }
+          $notExecuted = if ($skipOutcome -eq 'NotExecuted') { 1 } else { 0 }
+          $c = [ordered]@{ total = $count; executed = $passed; passed = $passed; failed = 0; error = 0; timeout = 0; aborted = 0; inconclusive = 0
+            passedButRunAborted = 0; notRunnable = 0; notExecuted = $notExecuted; disconnected = 0; warning = 0; completed = 0; inProgress = 0; pending = 0 }
+          foreach ($k in $override.Keys) { $c[$k] = $override[$k] }
+          $attributes = ($c.Keys | ForEach-Object { "$_=`"$($c[$_])`"" }) -join ' '
+          $text = "<?xml version=`"1.0`" encoding=`"utf-8`"?><TestRun id=`"f`" name=`"fixture`" xmlns=`"http://microsoft.com/schemas/VisualStudio/TeamTest/2010`">" +
+            "<Results>$results</Results><TestDefinitions>$definitions</TestDefinitions><ResultSummary outcome=`"Completed`"><Counters $attributes /></ResultSummary></TestRun>"
+          [IO.File]::WriteAllText((Join-Path $folder "$suite-$([guid]::NewGuid().ToString('N')).trx"), $text) }
+        $small = @{ 'RSyncStageCraft.Client.Tests' = '3'; 'RSyncStageCraft.Protocol.Tests' = '2'; 'RSyncStageCraft.Plugin.Tests' = '2' }
+        function New-Set([string] $name) {
+          $folder = Join-Path $fixtures $name
+          New-Trx $folder 'RSyncStageCraft.Client.Tests' 3; New-Trx $folder 'RSyncStageCraft.Protocol.Tests' 2; New-Trx $folder 'RSyncStageCraft.Plugin.Tests' 2
+          return $folder }
+        $good = New-Set 'good'
+        if ($null -ne (Get-TrxProblem $good $small)) { Fail "the TRX gate refuses its passing fixture: $(Get-TrxProblem $good $small)" }
+        $cases = [ordered]@{}
+        $f = New-Set 'wrong-total'; $cases['a wrong total'] = $f
+        $f = Join-Path $fixtures 'skipped'; New-Trx $f 'RSyncStageCraft.Client.Tests' 3 'NotExecuted'; New-Trx $f 'RSyncStageCraft.Protocol.Tests' 2; New-Trx $f 'RSyncStageCraft.Plugin.Tests' 2; $cases['a skipped test'] = $f
+        $f = Join-Path $fixtures 'failed'; New-Trx $f 'RSyncStageCraft.Client.Tests' 3 'Failed' @{ failed = 1 }; New-Trx $f 'RSyncStageCraft.Protocol.Tests' 2; New-Trx $f 'RSyncStageCraft.Plugin.Tests' 2; $cases['a failed test'] = $f
+        $f = Join-Path $fixtures 'missing'; New-Trx $f 'RSyncStageCraft.Client.Tests' 3; New-Trx $f 'RSyncStageCraft.Protocol.Tests' 2; $cases['a missing suite'] = $f
+        $f = New-Set 'extra'; New-Trx $f 'RSyncStageCraft.Other.Tests' 1; $cases['an extra suite'] = $f
+        $f = Join-Path $fixtures 'unexpected'; New-Trx $f 'RSyncStageCraft.Client.Tests' 3; New-Trx $f 'RSyncStageCraft.Protocol.Tests' 2; New-Trx $f 'RSyncStageCraft.Other.Tests' 2; $cases['an unexpected suite'] = $f
+        $f = Join-Path $fixtures 'duplicate'; New-Trx $f 'RSyncStageCraft.Client.Tests' 3; New-Trx $f 'RSyncStageCraft.Client.Tests' 3; New-Trx $f 'RSyncStageCraft.Plugin.Tests' 2; $cases['a duplicate suite'] = $f
+        $f = New-Set 'malformed'; $first = @(Get-ChildItem -LiteralPath $f -Filter 'RSyncStageCraft.Plugin.Tests-*.trx')[0]; [IO.File]::WriteAllText($first.FullName, '<TestRun><Results>'); $cases['a malformed file'] = $f
+        $f = New-Set 'no-counters'; $first = @(Get-ChildItem -LiteralPath $f -Filter 'RSyncStageCraft.Plugin.Tests-*.trx')[0]; [IO.File]::WriteAllText($first.FullName, ([IO.File]::ReadAllText($first.FullName) -replace '<ResultSummary.*</ResultSummary>', '')); $cases['missing counters'] = $f
+        $f = Join-Path $fixtures 'repeated'; New-Trx $f 'RSyncStageCraft.Client.Tests' 3; New-Trx $f 'RSyncStageCraft.Protocol.Tests' 2; New-Trx $f 'RSyncStageCraft.Plugin.Tests' 2
+        $first = @(Get-ChildItem -LiteralPath $f -Filter 'RSyncStageCraft.Client.Tests-*.trx')[0]; [IO.File]::WriteAllText($first.FullName, ([IO.File]::ReadAllText($first.FullName) -replace 'e-RSyncStageCraft.Client.Tests-2', 'e-RSyncStageCraft.Client.Tests-1')); $cases['a repeated result'] = $f
+        $f = New-Set 'missing-results'; $first = @(Get-ChildItem -LiteralPath $f -Filter 'RSyncStageCraft.Client.Tests-*.trx')[0]
+        [IO.File]::WriteAllText($first.FullName, ([IO.File]::ReadAllText($first.FullName) -replace '<UnitTestResult executionId="e-RSyncStageCraft\.Client\.Tests-[23]"[^>]*/>', '')); $cases['missing results'] = $f
+        $f = New-Set 'extra-result'; $first = @(Get-ChildItem -LiteralPath $f -Filter 'RSyncStageCraft.Client.Tests-*.trx')[0]
+        [IO.File]::WriteAllText($first.FullName, ([IO.File]::ReadAllText($first.FullName) -replace '</Results>', '<UnitTestResult executionId="e-extra" testId="RSyncStageCraft.Client.Tests-1" testName="T1" outcome="Passed" /></Results>')); $cases['an extra result'] = $f
+        $f = New-Set 'failed-summary'; $first = @(Get-ChildItem -LiteralPath $f -Filter 'RSyncStageCraft.Client.Tests-*.trx')[0]
+        [IO.File]::WriteAllText($first.FullName, ([IO.File]::ReadAllText($first.FullName) -replace '<ResultSummary outcome="Completed">', '<ResultSummary outcome="Failed">')); $cases['a failed run summary'] = $f
+        foreach ($case in 'missing results', 'an extra result', 'a failed run summary') {
+          if ((Get-Content -LiteralPath (@(Get-ChildItem -LiteralPath $cases[$case] -Filter 'RSyncStageCraft.Client.Tests-*.trx')[0].FullName) -Raw) -eq
+              (Get-Content -LiteralPath (@(Get-ChildItem -LiteralPath $good -Filter 'RSyncStageCraft.Client.Tests-*.trx')[0].FullName) -Raw)) { Fail "the fixture for $case was not changed" } }
+        $wrong = @{ 'RSyncStageCraft.Client.Tests' = '4'; 'RSyncStageCraft.Protocol.Tests' = '2'; 'RSyncStageCraft.Plugin.Tests' = '2' }
+        foreach ($case in $cases.Keys) {
+          $expectedHere = if ($case -eq 'a wrong total') { $wrong } else { $small }
+          if ($null -eq (Get-TrxProblem $cases[$case] $expectedHere)) { Fail "the TRX gate accepts $case" } }
+        $okLog = @('D:\a\r\r\source\tests\RSyncStageCraft.Plugin.Tests\ReleaseDebugSeparationTests.cs(108,9): warning xUnit2029: Do not use Assert.Empty to check if a value does not exist in a collection. [D:\a\r\r\source\tests\RSyncStageCraft.Plugin.Tests\RSyncStageCraft.Plugin.Tests.csproj]',
+          '    D:\a\r\r\source\tests\RSyncStageCraft.Plugin.Tests\ReleaseDebugSeparationTests.cs(108,9): warning xUnit2029: Do not use Assert.Empty to check if a value does not exist in a collection. [D:\a\r\r\source\tests\RSyncStageCraft.Plugin.Tests\RSyncStageCraft.Plugin.Tests.csproj]',
+          '    1 Warning(s)', '    0 Error(s)')
+        if ($null -ne (Get-WarningProblem $okLog)) { Fail "the warning gate refuses its passing fixture: $(Get-WarningProblem $okLog)" }
+        $badLogs = [ordered]@{
+          'a compiler warning' = $okLog + 'D:\a\r\r\source\tests\RSyncStageCraft.Client.Tests\StorageR6Tests.cs(10,5): warning CS8602: Dereference of a possibly null reference. [x.csproj]'
+          'another xUnit warning' = $okLog + 'D:\a\r\r\source\tests\RSyncStageCraft.Client.Tests\StorageR6Tests.cs(12,9): warning xUnit2013: Do not use equality check. [x.csproj]'
+          'the accepted code elsewhere' = $okLog + 'D:\a\r\r\source\tests\RSyncStageCraft.Plugin.Tests\ReleaseDebugSeparationTests.cs(200,9): warning xUnit2029: Do not use Assert.Empty. [x.csproj]'
+          'a tool warning' = $okLog + 'C:\Program Files\dotnet\sdk\10.0.404\Microsoft.Common.CurrentVersion.targets(2413,5): warning MSB3277: Found conflicts. [x.csproj]'
+          'a warning without a code' = $okLog + 'CSC : warning : something'
+          'no accepted warning' = @('    0 Warning(s)', '    0 Error(s)') }
+        foreach ($case in $badLogs.Keys) { if ($null -eq (Get-WarningProblem $badLogs[$case])) { Fail "the warning gate accepts $case" } }
+        $totalsGood = '{ "format": "rsc-test-totals 1", "Release": { "RSyncStageCraft.Client.Tests": 3, "RSyncStageCraft.Protocol.Tests": 2, "RSyncStageCraft.Plugin.Tests": 2 }, "Debug": { "RSyncStageCraft.Client.Tests": 3, "RSyncStageCraft.Protocol.Tests": 2, "RSyncStageCraft.Plugin.Tests": 4 } }'
+        $totalsCases = [ordered]@{
+          'a missing file' = $null
+          'invalid JSON' = '{ "format": "rsc-test-totals 1", '
+          'not an object' = '[ 1, 2, 3 ]'
+          'the wrong format' = $totalsGood -replace 'rsc-test-totals 1', 'rsc-test-totals 2'
+          'no format' = $totalsGood -replace '"format": "rsc-test-totals 1", ', ''
+          'a missing configuration' = '{ "format": "rsc-test-totals 1", "Release": { "RSyncStageCraft.Client.Tests": 3, "RSyncStageCraft.Protocol.Tests": 2, "RSyncStageCraft.Plugin.Tests": 2 } }'
+          'an extra entry' = $totalsGood -replace ' }$', ', "Other": 1 }'
+          'a repeated configuration' = $totalsGood -replace ' }$', ', "Debug": { "RSyncStageCraft.Client.Tests": 3, "RSyncStageCraft.Protocol.Tests": 2, "RSyncStageCraft.Plugin.Tests": 4 } }'
+          'a missing suite' = $totalsGood -replace '"RSyncStageCraft.Protocol.Tests": 2, "RSyncStageCraft.Plugin.Tests": 4', '"RSyncStageCraft.Plugin.Tests": 4'
+          'an unexpected suite' = $totalsGood -replace '"RSyncStageCraft.Plugin.Tests": 4', '"RSyncStageCraft.Plugin.Tests": 4, "RSyncStageCraft.Other.Tests": 1'
+          'a repeated suite' = $totalsGood -replace '"RSyncStageCraft.Plugin.Tests": 4', '"RSyncStageCraft.Plugin.Tests": 4, "RSyncStageCraft.Plugin.Tests": 4'
+          'a suite in other case' = $totalsGood -replace '"RSyncStageCraft.Plugin.Tests": 4', '"rsyncstagecraft.plugin.tests": 4'
+          'a zero total' = $totalsGood -replace '"RSyncStageCraft.Plugin.Tests": 4', '"RSyncStageCraft.Plugin.Tests": 0'
+          'a negative total' = $totalsGood -replace '"RSyncStageCraft.Plugin.Tests": 4', '"RSyncStageCraft.Plugin.Tests": -4'
+          'a fractional total' = $totalsGood -replace '"RSyncStageCraft.Plugin.Tests": 4', '"RSyncStageCraft.Plugin.Tests": 4.0'
+          'an exponent total' = $totalsGood -replace '"RSyncStageCraft.Plugin.Tests": 4', '"RSyncStageCraft.Plugin.Tests": 4e0'
+          'a string total' = $totalsGood -replace '"RSyncStageCraft.Plugin.Tests": 4', '"RSyncStageCraft.Plugin.Tests": "4"'
+          'a null total' = $totalsGood -replace '"RSyncStageCraft.Plugin.Tests": 4', '"RSyncStageCraft.Plugin.Tests": null' }
+        $totalsFolder = Join-Path $fixtures 'totals'
+        New-Item -ItemType Directory -Force -Path $totalsFolder | Out-Null
+        $totalsPath = Join-Path $totalsFolder 'good.json'
+        [IO.File]::WriteAllText($totalsPath, $totalsGood)
+        foreach ($configuration in 'Release', 'Debug') {
+          $read = Read-ExpectedTotals $totalsPath $configuration
+          if ($read -isnot [hashtable]) { Fail "the totals reader refuses its passing fixture for ${configuration}: $read" }
+          $want = if ($configuration -eq 'Release') { '2' } else { '4' }
+          if ($read.Count -ne 3 -or $read['RSyncStageCraft.Client.Tests'] -cne '3' -or $read['RSyncStageCraft.Protocol.Tests'] -cne '2' -or $read['RSyncStageCraft.Plugin.Tests'] -cne $want) {
+            Fail "the totals reader misreads its passing fixture for $configuration" } }
+        $totalsIndex = 0
+        foreach ($case in $totalsCases.Keys) {
+          $totalsIndex++
+          $path = Join-Path $totalsFolder "case-$totalsIndex.json"
+          if ($null -ne $totalsCases[$case]) {
+            if ($totalsCases[$case] -ceq $totalsGood) { Fail "the totals fixture for $case was not changed" }
+            [IO.File]::WriteAllText($path, $totalsCases[$case]) }
+          if ((Read-ExpectedTotals $path 'Debug') -is [hashtable]) { Fail "the totals reader accepts $case" } }
+        Remove-Item -LiteralPath $fixtures -Recurse -Force
+        Write-Host "::notice title=Gate fixtures $($env:CONFIGURATION)::passed (TRX: 1 passing set, $($cases.Count) refused; warnings: 1 passing log, $($badLogs.Count) refused; totals: 1 passing file, $($totalsCases.Count) refused)"
+        if (-not (Test-Path -LiteralPath $env:BUILD_LOG)) { Fail 'the build output was not kept' }
+        $problem = Get-WarningProblem @(Get-Content -LiteralPath $env:BUILD_LOG)
+        if ($null -ne $problem) { Fail "warnings: $problem" }
+        Write-Host "::notice title=Gate warnings $($env:CONFIGURATION)::only the accepted xUnit2029 at ReleaseDebugSeparationTests.cs(108,9)"
+        $expected = Read-ExpectedTotals (Join-Path (Get-Location) '.github/test-totals.json') $env:CONFIGURATION
+        if ($expected -isnot [hashtable]) { Fail "expected totals: $expected" }
+        $problem = Get-TrxProblem (Join-Path (Get-Location) 'TestResults') $expected
+        if ($null -ne $problem) { Fail "tests: $problem" }
+        Write-Host "::notice title=Gate tests $($env:CONFIGURATION)::Client $($expected['RSyncStageCraft.Client.Tests']), Protocol $($expected['RSyncStageCraft.Protocol.Tests']), Plugin $($expected['RSyncStageCraft.Plugin.Tests']) (from .github/test-totals.json): every result passed, none skipped"
+
+    # Diagnostics on failure only: the failed tests' names and messages,
+    # redacted, in their own short-lived artifact. The raw TRX files are
+    # never uploaded (they name the runner's machine, user and paths).
+    - name: Summarise failed tests
+      id: summary
+      if: failure() && steps.redaction.outcome == 'success'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        . ./.github/scripts/FailedTestSummary.ps1
+        $terms = Get-SummaryTerms
+        $count = Write-FailedTestSummary -ResultsDirectory TestResults -OutputFile 'TestDiagnostics/failed-tests-${{ matrix.configuration }}.txt' -Configuration '${{ matrix.configuration }}' -Commit $env:EVENT_SHA -Paths $terms.Paths -Names $terms.Names
+        Write-Host "Failed tests summarised: $count"
+
+    - name: Store the failed-test diagnostics
+      if: failure() && steps.summary.outcome == 'success'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: test-diagnostics-${{ matrix.configuration }}
+        path: source/TestDiagnostics/failed-tests-*.txt
+        if-no-files-found: error
+        retention-days: 3
+        overwrite: true
+
+    - name: Record plugin hashes
+      if: matrix.configuration == 'Release'
+      shell: pwsh
+      run: |
+        Get-ChildItem src\RSyncStageCraft\bin\Release -Recurse -File |
+          Where-Object { $_.Name -in @('RSyncStageCraft.dll', 'RSyncStageCraft.json', 'latest.zip') } |
+          ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            Write-Host "::notice title=Plugin SHA-256 $($_.Name)::$hash"
+          }
+
+  # Only a main push can store the package, after both builds pass.
+  package-release:
+    name: package (Release)
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 30
+
+    steps:
+    - name: Check out the event's commit
+      uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      with:
+        path: source
+        persist-credentials: false
+
+    - name: Verify the source identity (before)
+      shell: pwsh
+      working-directory: source
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $head = (git rev-parse HEAD).Trim()
+        $tree = (git rev-parse 'HEAD^{tree}').Trim()
+        if ($LASTEXITCODE -ne 0 -or $tree -cnotmatch '^[0-9a-f]{40}$' -or $head -cne $env:EVENT_SHA) { Write-Host "::error title=Source::HEAD is $head, not the event's commit"; exit 1 }
+        $dirty = git status --porcelain --untracked-files=all
+        if ($LASTEXITCODE -ne 0 -or $dirty) { Write-Host "::error title=Source::the checkout is not clean"; exit 1 }
+        Write-Host "::notice title=Packaged source::commit $head, tree $tree (event $env:GITHUB_EVENT_NAME, ref $env:GITHUB_REF)"
+
+    - name: Pin the SDK
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $pin = Join-Path $env:GITHUB_WORKSPACE 'global.json'
+        if (Test-Path -LiteralPath $pin) { Write-Host "::error title=SDK pin::global.json already exists in the workspace"; exit 1 }
+        if (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'source\global.json')) { Write-Host "::error title=SDK pin::the source has a global.json"; exit 1 }
+        $text = '{ "sdk": { "version": "' + $env:DOTNET_SDK + '", "rollForward": "disable", "allowPrerelease": false } }'
+        $stream = [IO.File]::Open($pin, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try { $bytes = [Text.UTF8Encoding]::new($false).GetBytes($text); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+        $back = Get-Content -LiteralPath $pin -Raw | ConvertFrom-Json
+        if ($back.sdk.version -ne $env:DOTNET_SDK -or $back.sdk.rollForward -ne 'disable' -or $back.sdk.allowPrerelease -ne $false) {
+          Write-Host "::error title=SDK pin::global.json does not read back as written"; exit 1 }
+        $hash = (Get-FileHash -LiteralPath $pin -Algorithm SHA256).Hash.ToLowerInvariant()
+        Write-Host "::notice title=SDK pin::global.json in the workspace: $($env:DOTNET_SDK), rollForward disable, allowPrerelease false (SHA-256 $hash)"
+
+    - name: Install .NET
+      uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+      with:
+        dotnet-version: ${{ env.DOTNET_SDK }}
+
+    - name: Verify the SDK
+      shell: pwsh
+      working-directory: source
+      run: |
+        $sdk = (dotnet --version).Trim()
+        if ($sdk -ne $env:DOTNET_SDK) { Write-Host "::error title=SDK::dotnet --version is $sdk"; exit 1 }
+        Push-Location -LiteralPath $env:GITHUB_WORKSPACE
+        try { $rootSdk = (dotnet --version).Trim() } finally { Pop-Location }
+        if ($rootSdk -ne $env:DOTNET_SDK) { Write-Host "::error title=SDK::dotnet --version in the workspace is $rootSdk"; exit 1 }
+        Write-Host "::notice title=SDK::$sdk (source and workspace)"
+
+    - name: Download Dalamud
+      shell: pwsh
+      run: |
+        Invoke-WebRequest -Uri $env:DALAMUD_URL -OutFile "$env:RUNNER_TEMP\dalamud.zip"
+        $hash = (Get-FileHash "$env:RUNNER_TEMP\dalamud.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($hash -ne $env:DALAMUD_SHA256) { Write-Host "::error title=Dalamud::unexpected SHA-256 $hash"; exit 1 }
+        Expand-Archive -Force "$env:RUNNER_TEMP\dalamud.zip" "$env:AppData\XIVLauncher\addon\Hooks\dev"
+        Remove-Item "$env:RUNNER_TEMP\dalamud.zip"
+
+    # The plugin project and the two it references only: no test project, so
+    # nothing else can resolve a Dalamud folder of its own.
+    - name: Restore
+      working-directory: source
+      run: dotnet restore src/RSyncStageCraft/RSyncStageCraft.csproj --locked-mode
+
+    - name: Verify the Dalamud location the build resolves
+      shell: pwsh
+      working-directory: source
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $expected = [IO.Path]::GetFullPath("$env:AppData\XIVLauncher\addon\Hooks\dev\").TrimEnd('\')
+        $resolved = (dotnet msbuild src/RSyncStageCraft/RSyncStageCraft.csproj -getProperty:DalamudLibPath -p:Configuration=Release).Trim()
+        if (-not $resolved) { Write-Host "::error title=Dalamud::DalamudLibPath is empty"; exit 1 }
+        $resolved = [IO.Path]::GetFullPath($resolved).TrimEnd('\')
+        if ($resolved -ne $expected) { Write-Host "::error title=Dalamud::DalamudLibPath is not the pinned archive's folder"; exit 1 }
+        if (-not (Test-Path -LiteralPath (Join-Path $resolved 'Dalamud.dll') -PathType Leaf)) { Write-Host "::error title=Dalamud::Dalamud.dll is missing"; exit 1 }
+        Write-Host "Dalamud resolves to the pinned archive's folder."
+
+    - name: Build (Release)
+      shell: pwsh
+      working-directory: source
+      run: |
+        $log = Join-Path $env:RUNNER_TEMP 'build-release.log'
+        dotnet build src/RSyncStageCraft/RSyncStageCraft.csproj --configuration Release --no-restore "-fileLoggerParameters:LogFile=$log;Verbosity=minimal" -fileLogger *> "$env:RUNNER_TEMP/package-console.log"
+        $code = $LASTEXITCODE
+        $warnings = @(Select-String -LiteralPath $log -Pattern ': warning ' -SimpleMatch).Count
+        $errors = @(Select-String -LiteralPath $log -Pattern ': error ' -SimpleMatch).Count
+        Write-Host "::notice title=Build Release::exit $code, $errors error line(s), $warnings warning line(s)"
+        if ($code -ne 0 -or $errors -ne 0 -or $warnings -ne 0) { exit 1 }
+
+    - name: Verify the source identity (after)
+      shell: pwsh
+      working-directory: source
+      run: |
+        $ErrorActionPreference = 'Stop'
+        if ((git rev-parse HEAD).Trim() -cne $env:EVENT_SHA) { Write-Host "::error title=Source::HEAD changed"; exit 1 }
+        $dirty = git status --porcelain --untracked-files=all
+        if ($LASTEXITCODE -ne 0 -or $dirty) { Write-Host "::error title=Source::the build changed tracked or unignored files"; exit 1 }
+
+    - name: Verify the packaged plugin, source and licences
+      shell: pwsh
+      working-directory: source
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $repo = 'https://github.com/RSyncTeam/RSyncStageCraft-Plugin'
+        $version = '1.0.0.0'
+        if ($env:EVENT_SHA -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing event commit' }
+        $files = @('Glamourer.Api.dll','Penumbra.Api.dll','RSyncStageCraft.dll','RSyncStageCraft.pdb',
+          'RSyncStageCraft.Client.dll','RSyncStageCraft.Client.pdb','RSyncStageCraft.Protocol.dll',
+          'RSyncStageCraft.Protocol.pdb','RSyncStageCraft.deps.json','RSyncStageCraft.json','SOURCE.txt',
+          'licenses/LICENSE','licenses/BNpcLink.LICENSE','licenses/THIRD-PARTY-NOTICES.md')
+        $archives = @(Get-ChildItem src/RSyncStageCraft/bin/Release -Filter latest.zip -Recurse -File)
+        if ($archives.Count -ne 1) { throw 'Expected one Release archive' }
+        $archive = [IO.Compression.ZipFile]::OpenRead($archives[0].FullName)
+        try {
+          $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          $parts = @{}
+          foreach ($entry in $archive.Entries) {
+            $name = $entry.FullName.Replace('\','/')
+            if ($files -cnotcontains $name -or !$seen.Add($name) -or $entry.Length -lt 1 -or $entry.Length -gt 64MB) {
+              throw 'Unexpected, duplicate or invalid package member'
+            }
+            $inputStream = $entry.Open()
+            $memory = [IO.MemoryStream]::new()
+            try { $inputStream.CopyTo($memory); $parts[$name] = $memory.ToArray() }
+            finally { $memory.Dispose(); $inputStream.Dispose() }
+          }
+          if ($seen.Count -ne $files.Count) { throw 'Missing package member' }
+          $utf = [Text.UTF8Encoding]::new($false,$true)
+          $manifest = $utf.GetString($parts['RSyncStageCraft.json']) | ConvertFrom-Json -AsHashtable
+          if ($manifest.InternalName -cne 'RSyncStageCraft' -or $manifest.AssemblyVersion -cne $version -or
+              $manifest.RepoUrl -cne $repo -or $manifest.DalamudApiLevel -ne 15) { throw 'Incorrect manifest identity' }
+          $notice = $utf.GetString($parts['SOURCE.txt']).TrimEnd([char[]]"`r`n") -split '\r?\n'
+          if ($notice.Count -ne 3 -or $notice[0] -cne "RSyncStageCraft source code: $repo" -or
+              $notice[1] -cne "Commit: $env:EVENT_SHA" -or $notice[2] -cne 'Licence: AGPL-3.0-only (see licenses/LICENSE), with the parts listed in licenses/THIRD-PARTY-NOTICES.md') {
+            throw 'Incorrect source notice'
+          }
+          $linked = @{
+            'licenses/LICENSE' = 'LICENSE'
+            'licenses/BNpcLink.LICENSE' = 'src/RSyncStageCraft/Data/BNpcLink.LICENSE'
+            'licenses/THIRD-PARTY-NOTICES.md' = 'THIRD-PARTY-NOTICES.md'
+          }
+          foreach ($key in $linked.Keys) {
+            $bytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $linked[$key]).Path)
+            if (![Linq.Enumerable]::SequenceEqual[byte]($bytes,$parts[$key])) { throw 'Licence mismatch' }
+          }
+          $mit = [IO.File]::ReadAllText((Resolve-Path src/RSyncStageCraft.Protocol/LICENSE).Path).ReplaceLineEndings().Trim()
+          if (!$utf.GetString($parts['licenses/THIRD-PARTY-NOTICES.md']).ReplaceLineEndings().Contains($mit)) {
+            throw 'Protocol notice missing'
+          }
+          $dllHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($parts['RSyncStageCraft.dll']))
+          Write-Host "::notice title=Verified package::$version, 14 members, commit $env:EVENT_SHA, plugin $dllHash"
+        } finally { $archive.Dispose() }
+
+    - name: Record the Release package
+      shell: pwsh
+      working-directory: source
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $bin = 'src\RSyncStageCraft\bin\Release'
+        $zips = @(Get-ChildItem -LiteralPath $bin -Recurse -File -Filter 'latest.zip')
+        if ($zips.Count -ne 1) { Write-Host "::error title=Release package::$($zips.Count) latest.zip files under bin\Release"; exit 1 }
+        Get-ChildItem -LiteralPath $bin -Recurse -File |
+          Where-Object { $_.Name -in @('RSyncStageCraft.dll', 'RSyncStageCraft.json', 'latest.zip') } |
+          ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            Write-Host "::notice title=Release package SHA-256 $($_.Name)::$hash"
+          }
+        # These are the uploaded package's own hashes, from this job's build. The build jobs' "Plugin SHA-256" notices
+        # are the tested Release build's; the two are reported separately and are never assumed to be equal.
+
+    - name: Store the Release package
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: RSyncStageCraft
+        path: source/src/RSyncStageCraft/bin/Release/**/latest.zip
+        if-no-files-found: error
+        retention-days: 14
