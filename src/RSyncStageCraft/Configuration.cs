@@ -1,0 +1,34 @@
+using Dalamud.Configuration;
+using RSyncStageCraft.Core.Connection;
+using RSyncStageCraft.Core.Protocol;
+
+namespace RSyncStageCraft;
+
+/// <summary>
+/// Plugin settings saved by Dalamud as plain JSON. The access key is NOT
+/// stored here; it lives in a DPAPI-protected file (ProtectedAccessKeyStore).
+/// </summary>
+[Serializable]
+public sealed class Configuration : IPluginConfiguration
+{
+    public int Version { get; set; } = 1;
+    public int ProtocolVersion { get; set; } = ProtocolConstants.CurrentVersion;
+
+    /// <summary>The RSC server's WebSocket address (wss://...).</summary>
+    public string ServerEndpoint { get; set; } = ServerConnectionSettings.DefaultEndpoint;
+
+    /// <summary>Connect automatically when the plugin loads.</summary>
+    public bool ConnectEnabled { get; set; }
+
+    /// <summary>
+    /// Settings, Storage, "Compress new files". Off by default (a missing
+    /// property reads as false); applied to the storage folders at each load
+    /// while on, and cleared from the folders RSC set when turned off.
+    /// No longer read by any operational path. The
+    /// saved file's property is read once, as the migration input, when no
+    /// preference authority (<c>compression-preference.json</c>) exists yet;
+    /// after that this is only a best-effort copy for older builds, written
+    /// from the authority by every save of this build.
+    /// </summary>
+    public bool CompressNewFiles { get; set; }
+}

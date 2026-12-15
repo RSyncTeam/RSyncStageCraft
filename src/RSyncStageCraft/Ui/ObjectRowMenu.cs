@@ -1,0 +1,234 @@
+using System.Numerics;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Utility.Raii;
+using RSyncStageCraft.Adapters;
+using RSyncStageCraft.Core.Actors.Humans;
+using RSyncStageCraft.Core.Furniture;
+using RSyncStageCraft.Core.Location;
+using RSyncStageCraft.Core.Protocol;
+using RSyncStageCraft.Core.Receiver;
+
+namespace RSyncStageCraft.Ui;
+
+internal enum RowAction { Move, Undo, Redo, Delete }
+
+/// <summary>Keep a popup tied to the row the player actually saw, independent of editor selection.</summary>
+internal sealed record RowTarget(AuthoritativeObjectState State, string Name, SceneLocation? Place,
+    RscUserId? Account, long Session, long HistoryGeneration)
+{
+    internal bool Matches(AuthoritativeObjectState? current, SceneLocation? here, RscUserId? user, long serial, long generation) =>
+        current == State && Place == here && Account == user && Session == serial && HistoryGeneration == generation;
+
+    internal bool Here => Place is { IsValid: true } place && (State is HumanActorState
+        ? State.SceneId is { } scene && scene == LocationScenes.SceneFor(place)
+        : State.Location == place);
+
+    internal string? Refusal(bool connected, bool busy, bool humanAvailable)
+    {
+        if (!connected || Session == 0 || Account is not { IsValid: true })
+            return "Connect to edit this object.";
+        if (!Here)
+            return "This object is no longer here.";
+        if ((State is HumanActorState h && !HumanActorsHere.IsEditableBy(h, Account)) ||
+            (State is ActorState a && !ActorOwnership.IsEditableBy(a, Account)))
+            return "Only the owner can edit this actor.";
+        if (State is HumanActorState && !humanAvailable)
+            return "Human actor controls are unavailable.";
+        if (State is not (FurnitureState or LightState or ActorState or HumanActorState))
+            return "Unsupported object.";
+        return busy ? "Finish the current edit and wait for the server." : null;
+    }
+
+    internal static string? Block(RowAction action, string? refusal, bool hasPose, HistoryOffer history) =>
+        refusal ?? action switch
+        {
+            RowAction.Move when !hasPose => "Your character's position is unavailable.",
+            RowAction.Undo when !history.CanUndo => "No move, rotation or scale change to undo.",
+            RowAction.Redo when !history.CanRedo => "No move, rotation or scale change to redo.",
+            RowAction.Move or RowAction.Undo or RowAction.Redo or RowAction.Delete => null,
+            _ => "Unavailable action.",
+        };
+
+    internal static bool Allows(RowAction action, bool confirmed, string? refusal, bool hasPose, HistoryOffer history) =>
+        (action != RowAction.Delete || confirmed) && Block(action, refusal, hasPose, history) is null;
+
+    internal string Details(Vector3? player)
+    {
+        var kind = State switch
+        {
+            ActorState => "Creature",
+            HumanActorState => "Human",
+            LightState => "Light",
+            _ => "Furniture",
+        };
+        if (!ObjectTransform.TryOf(State, out var t))
+            return kind;
+        var distance = player is { } p ? Vector3.Distance(t.Position, p) : (float?)null;
+        var detail = State is LightState light
+            ? $"{PanelWidgets.LightDetail(light, distance)} · {PanelWidgets.LightTooltip(light)}"
+            : distance is { } d ? $"{kind} · {d:0.0} y away" : kind;
+        return $"{detail}\nPosition {t.Position.X:0.0}, {t.Position.Y:0.0}, {t.Position.Z:0.0}";
+    }
+}
+
+/// <summary>The main tab owns one popup, outside its clipped row lists. No world input handler.</summary>
+internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlace?> location, Func<PlayerPose?> pose,
+    SelectionCoordinator selection, ActorWindow actors, FurnitureWindow furniture)
+{
+    private const string Popup = "##object-row-actions";
+    private readonly ActorDeleteConfirmation deletion = new();
+    private RowTarget? target;
+    private bool opening;
+    private bool seen;
+    private int lastFrame = -2;
+    private MainTab tab;
+
+    internal void Begin(MainTab active)
+    {
+        var frame = ImGui.GetFrameCount();
+        if (lastFrame != frame - 1 || tab != active || !ImGui.IsPopupOpen(Popup))
+            Clear();
+        lastFrame = frame;
+        tab = active;
+        seen = false;
+    }
+
+    internal void Clear()
+    {
+        deletion.Disarm();
+        target = null;
+        seen = false;
+        opening = false;
+    }
+
+    internal bool Row(AuthoritativeObjectState state, bool selected, string name, string middle, string right,
+        float height, string? tooltip = null)
+    {
+        // Include any status dot, icon or light swatch drawn at the start of the same list row.
+        if (!opening && ImGui.IsMouseClicked(ImGuiMouseButton.Right) && !ImGui.IsMouseDown(ImGuiMouseButton.Left) &&
+            ImGui.IsWindowHovered() && Hovered(height))
+        {
+            deletion.Disarm();
+            target = new(state, name, location()?.Scene, connection.Service.SelfUserId,
+                connection.Service.SessionSerial, connection.History.Generation);
+            opening = true;
+        }
+
+        var highlighted = target?.State == state;
+        seen |= highlighted;
+        var clicked = PanelWidgets.Row(target is null ? selected : highlighted, name, middle, right, height,
+            tooltip, actions: true);
+        return target is null && clicked;
+    }
+
+    private static bool Hovered(float height)
+    {
+        var start = ImGui.GetCursorScreenPos();
+        var left = ImGui.GetWindowPos().X + ImGui.GetStyle().WindowPadding.X;
+        var end = start + new Vector2(ImGui.GetContentRegionAvail().X, height);
+        return ImGui.IsMouseHoveringRect(new Vector2(left, start.Y), end);
+    }
+
+    private bool Current(RowTarget row) => row.Matches(connection.Current(row.State.ObjectId),
+        location()?.Scene, connection.Service.SelfUserId, connection.Service.SessionSerial, connection.History.Generation);
+
+    private string? Refusal(RowTarget row) => row.Refusal(connection.Service.Status.IsConnected,
+        connection.EditInFlight || actors.ActionPending || furniture.ActionPending, actors.Humans.Available);
+
+    internal void Draw()
+    {
+        if (opening)
+        {
+            ImGui.OpenPopup(Popup);
+            opening = false;
+        }
+        if (!ImGui.IsPopupOpen(Popup))
+            return;
+        var width = Math.Min(UiText.Scaled(240), ImGui.GetMainViewport().Size.X * .9f);
+        ImGui.SetNextWindowSize(new Vector2(width, 0), ImGuiCond.Always);
+        using var popup = ImRaii.Popup(Popup);
+        if (!popup.Success)
+        {
+            Clear();
+            return;
+        }
+        if (!seen || target is not { } row || !Current(row))
+        {
+            Close();
+            return;
+        }
+
+        var player = pose();
+        var reason = Refusal(row);
+        var offer = connection.History.Offer(row.State);
+        ImGui.PushTextWrapPos(0f);
+        ImGui.TextUnformatted(row.Name);
+        if (deletion.Armed is not null)
+            ImGui.TextUnformatted(row.Details(player?.Position));
+        ImGui.PopTextWrapPos();
+        ImGui.Separator();
+
+        if (deletion.Armed is not null)
+        {
+            if (reason is not null)
+            {
+                Close();
+                return;
+            }
+            ImGui.TextWrapped("Delete this object? This cannot be undone.");
+            if (deletion.Draw(row.State.ObjectId, row.Place))
+                Execute(row, RowAction.Delete, confirmed: true);
+            else if (deletion.Armed is null)
+                Close();
+            return;
+        }
+
+        bool Item(RowAction action, string label, string hint)
+        {
+            var blocked = RowTarget.Block(action, reason, player is not null, offer);
+            using var disabled = ImRaii.Disabled(blocked is not null);
+            var pressed = ImGui.Selectable(label, false, ImGuiSelectableFlags.DontClosePopups);
+            HumanLookControls.ItemTooltip(blocked ?? hint);
+            return pressed && blocked is null;
+        }
+
+        if (Item(RowAction.Move, "Move to me", "Move this object to your character and keep its facing."))
+            Execute(row, RowAction.Move);
+        else if (Item(RowAction.Undo, EditControls.UndoLabel, "Undo the last move, rotation or scale change. This leaves dye and colour alone."))
+            Execute(row, RowAction.Undo);
+        else if (Item(RowAction.Redo, EditControls.RedoLabel, "Redo the last move, rotation or scale change you undid."))
+            Execute(row, RowAction.Redo);
+        else
+        {
+            ImGui.Separator();
+            if (Item(RowAction.Delete, "Delete…", "Confirm removal first. Undo cannot restore a deleted object."))
+                deletion.Arm(row.State.ObjectId, row.Place);
+        }
+    }
+
+    private void Close()
+    {
+        ImGui.CloseCurrentPopup();
+        Clear();
+    }
+
+    private void Execute(RowTarget row, RowAction action, bool confirmed = false)
+    {
+        // Never queue a command for a later frame or use the previously selected object's identity.
+        Close();
+        var player = pose();
+        if (!Current(row) || !RowTarget.Allows(action, confirmed, Refusal(row), player is not null,
+                connection.History.Offer(row.State)))
+            return;
+        selection.Select(row.State.ObjectId);
+        if (selection.Selected != row.State.ObjectId || !Current(row) || Refusal(row) is not null)
+            return;
+        switch (row.State)
+        {
+            case FurnitureState item: furniture.RunFurnitureAction(item, action, player); break;
+            case LightState light: furniture.RunLightAction(light, action, player); break;
+            case ActorState actor: actors.RunActorAction(actor, action, player); break;
+            case HumanActorState human: actors.Humans.RunHumanActorAction(human, action, player); break;
+        }
+    }
+}
