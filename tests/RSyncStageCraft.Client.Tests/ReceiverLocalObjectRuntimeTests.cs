@@ -6,6 +6,61 @@ namespace RSyncStageCraft.Tests;
 
 public sealed class ReceiverLocalObjectRuntimeTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GameThreadCanFinishWhileControlAdmissionHoldsReadiness(bool update)
+    {
+        var ports = new RuntimePorts();
+        var readiness = new ReceiverReadinessCoordinator();
+        readiness.Update(new(true, true, true, true, true));
+        var runtime = new ReceiverActorRuntime(ports, readiness, localObjectRuntime: ports,
+            localObjectApplyReadiness: readiness.LocalObjects);
+        var session = new ReceiverSessionKey(1, 1, 1);
+        Assert.True(runtime.TryActivate(session));
+        var state = Furniture(ObjectId(), 1, "furniture:indoor:6000", 1);
+        Assert.Equal(ReceiverActorSnapshotStatus.Staged, runtime.StageSnapshot(session,
+            new ObjectSnapshotMessage(new ServerSequence(1), [state], [])).Status);
+        if (update)
+        {
+            var first = await runtime.PumpAsync(session, DateTimeOffset.UtcNow);
+            Assert.True(Assert.Single(first.LocalWork!).Outcome.Succeeded);
+            Assert.True(runtime.AcceptUpdated(session, new ObjectUpdatedMessage(
+                new ServerSequence(2), state with
+                {
+                    Revision = new ObjectRevision(2),
+                    Position = new Vector3State(9, 2, 3),
+                })).Accepted);
+        }
+
+        // The real desired store holds authority during the host call. Model the
+        // poller's wait for authority with a bounded wait for dispatcher exit,
+        // so an inverted post-call readiness read fails without stranding a thread.
+        var limit = TimeSpan.FromSeconds(5);
+        using var admitted = new ManualResetEventSlim();
+        using var dispatched = new ManualResetEventSlim();
+        Task<bool>? poll = null;
+        ports.DuringMutation = () =>
+        {
+            poll = Task.Factory.StartNew(() =>
+                ((IReceiverReadinessAdmissionFence)readiness).TryExecuteIfReady(() =>
+                {
+                    admitted.Set();
+                    return dispatched.Wait(limit);
+                }, out var finished) && finished,
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            Assert.True(admitted.Wait(limit), "Control admission could not enter during the host call.");
+        };
+        ports.AfterDispatch = () => dispatched.Set();
+
+        var result = await runtime.PumpAsync(session, DateTimeOffset.UtcNow);
+        Assert.NotNull(poll);
+        Assert.True(await poll.WaitAsync(limit), "The game thread waited for the poller's readiness lock.");
+        Assert.True(Assert.Single(result.LocalWork!).Outcome.Succeeded);
+        Assert.Equal(1, ports.SpawnCalls);
+        Assert.Equal(update ? 1 : 0, ports.ApplyCalls);
+    }
+
     [Fact]
     public async Task SnapshotUpdateReplacementRemovalAndDisconnectConvergeEndToEnd()
     {
@@ -269,6 +324,8 @@ public sealed class ReceiverLocalObjectRuntimeTests
         private bool inDispatcher;
         private readonly Dictionary<Guid, LocalObjectInstanceHandle> localObjects = new();
 
+        public Action? DuringMutation { get; set; }
+        public Action? AfterDispatch { get; set; }
         public bool IsReady => true;
         public Queue<ApplyPortStatus> SpawnStatuses { get; } = new();
         public ApplyPortStatus ReleaseStatus { get; set; } = ApplyPortStatus.Succeeded;
@@ -291,6 +348,7 @@ public sealed class ReceiverLocalObjectRuntimeTests
                 finally
                 {
                     inDispatcher = false;
+                    AfterDispatch?.Invoke();
                 }
             }
         }
@@ -300,6 +358,7 @@ public sealed class ReceiverLocalObjectRuntimeTests
         {
             Assert.True(inDispatcher);
             SpawnCalls++;
+            DuringMutation?.Invoke();
             var status = SpawnStatuses.TryDequeue(out var configured)
                 ? configured
                 : ApplyPortStatus.Succeeded;
@@ -322,6 +381,7 @@ public sealed class ReceiverLocalObjectRuntimeTests
         {
             Assert.True(inDispatcher);
             ApplyCalls++;
+            DuringMutation?.Invoke();
             Assert.True(localObjects.ContainsKey(handle.OwnershipId));
             Events.Add($"apply:{handle.Kind}:{handle.SpawnGeneration}");
             return new(ApplyPortStatus.Succeeded);

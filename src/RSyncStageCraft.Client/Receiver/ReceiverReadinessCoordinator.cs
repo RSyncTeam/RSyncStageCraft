@@ -48,6 +48,11 @@ public sealed class ReceiverReadinessCoordinator :
     IReceiverReadinessPort,
     IReceiverReadinessAdmissionFence
 {
+    // Game-thread checkpoints already hold apply authority. They must never
+    // wait for admission (which takes gate before authority). Publish both
+    // observations together; admission itself still runs under gate.
+    private enum Readiness { Closed, Connected, LocalObjects }
+    private volatile Readiness published;
     private readonly object gate = new();
     private ReceiverDependencySnapshot current;
     private ReceiverReadinessLossObservation? pendingLoss;
@@ -55,7 +60,7 @@ public sealed class ReceiverReadinessCoordinator :
 
     public ReceiverReadinessCoordinator()
     {
-        LocalObjects = new ApplyReadinessView(this, static snapshot => snapshot.CanApplyLocalObjects);
+        LocalObjects = new ApplyReadinessView(this);
     }
 
     /// <summary>Local-object apply domain, sharing this authority's lock: connection readiness plus the local-object host.</summary>
@@ -70,13 +75,13 @@ public sealed class ReceiverReadinessCoordinator :
         }
     }
 
-    public bool IsReady
+    public bool IsReady => published != Readiness.Closed;
+
+    private void PublishUnderLock()
     {
-        get
-        {
-            lock (gate)
-                return IsReadyUnsafe();
-        }
+        published = shutdownRequested || !current.CanConnect || pendingLoss is not null
+            ? Readiness.Closed
+            : current.CanApplyLocalObjects ? Readiness.LocalObjects : Readiness.Connected;
     }
 
     public bool Update(ReceiverDependencySnapshot next)
@@ -87,6 +92,7 @@ public sealed class ReceiverReadinessCoordinator :
                 return false;
 
             current = next;
+            PublishUnderLock();
             return true;
         }
     }
@@ -103,6 +109,7 @@ public sealed class ReceiverReadinessCoordinator :
             if (!next.CanConnect)
                 pendingLoss = new ReceiverReadinessLossObservation();
 
+            PublishUnderLock();
             return new(changed, pendingLoss);
         }
     }
@@ -117,6 +124,7 @@ public sealed class ReceiverReadinessCoordinator :
                 return false;
 
             pendingLoss = null;
+            PublishUnderLock();
             return true;
         }
     }
@@ -129,7 +137,10 @@ public sealed class ReceiverReadinessCoordinator :
     internal void RequestShutdown()
     {
         lock (gate)
+        {
             shutdownRequested = true;
+            PublishUnderLock();
+        }
     }
 
     bool IReceiverReadinessAdmissionFence.TryExecuteIfReady<T>(
@@ -140,7 +151,7 @@ public sealed class ReceiverReadinessCoordinator :
 
         lock (gate)
         {
-            if (!IsReadyUnsafe())
+            if (!IsReady)
             {
                 result = default!;
                 return false;
@@ -151,25 +162,11 @@ public sealed class ReceiverReadinessCoordinator :
         }
     }
 
-    private bool IsReadyUnsafe() =>
-        !shutdownRequested && current.CanConnect && pendingLoss is null;
-
-    private sealed class ApplyReadinessView(
-        ReceiverReadinessCoordinator owner,
-        Func<ReceiverDependencySnapshot, bool> domainReady) :
+    private sealed class ApplyReadinessView(ReceiverReadinessCoordinator owner) :
         IReceiverReadinessPort,
         IReceiverReadinessAdmissionFence
     {
-        private bool IsApplyReadyUnsafe() => owner.IsReadyUnsafe() && domainReady(owner.current);
-
-        public bool IsReady
-        {
-            get
-            {
-                lock (owner.gate)
-                    return IsApplyReadyUnsafe();
-            }
-        }
+        public bool IsReady => owner.published == Readiness.LocalObjects;
 
         bool IReceiverReadinessAdmissionFence.TryExecuteIfReady<T>(
             Func<T> operation,
@@ -179,7 +176,7 @@ public sealed class ReceiverReadinessCoordinator :
 
             lock (owner.gate)
             {
-                if (!IsApplyReadyUnsafe())
+                if (!IsReady)
                 {
                     result = default!;
                     return false;

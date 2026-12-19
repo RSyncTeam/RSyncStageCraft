@@ -59,14 +59,15 @@ public sealed class HumanSharedPackageTests : IDisposable
     }
 
     [Fact]
-    public void LegacyTextureNamesSurvivePlayerCapturePackageAndReceiverWithoutRewriting()
+    public async Task LegacyTextureNamesSurvivePlayerCapturePackageAndReceiverWithoutRewriting()
     {
         const string folder = "chara/accessory/a0115/texture/";
         string[] textures = [folder + "v05_{chain_m}.tex", folder + "v05_{chain_n}.tex", folder + "v05_{chain_n}_id.tex",
             folder + "v05_chain_m.tex"];
         var fixture = HumanCatalogueFixture.Create(swap: false, profile: ProfileSample.Read(), textures: textures);
         folders.Add(fixture.Folder);
-        var entry = new HumanCatalogueStore(fixture.Root).FindEntry(HumanCatalogueFixture.Label, out var refusal);
+        var store = new HumanCatalogueStore(fixture.Root);
+        var entry = store.FindEntry(HumanCatalogueFixture.Label, out var refusal);
         Assert.True(entry is not null, refusal);
         Assert.All(textures, name => Assert.Contains(entry.Paths, path => path.GamePath == name));
         var package = HumanSharedPackageBuilder.Build(entry, PlayerA, true, HumanCatalogueFixture.Versions, out refusal);
@@ -77,6 +78,23 @@ public sealed class HumanSharedPackageTests : IDisposable
         Assert.True(received is not null, refusal);
         Assert.Equal(entry.Paths.OrderBy(path => path.GamePath, StringComparer.Ordinal),
             received.Paths.OrderBy(path => path.GamePath, StringComparer.Ordinal));
+        Assert.Equal(AppearanceLimits.HumanPackageFormatVersion, manifest.FormatVersion);
+        foreach (var name in textures)
+        {
+            var source = Assert.Single(fixture.Resources, resource => resource.GamePaths.Contains(name));
+            var expected = File.ReadAllBytes(source.ActualPath);
+            var path = Assert.Single(received.Paths, item => item.GamePath == name);
+            Assert.Equal(ContentHash.Of(expected).Value, path.Blob);
+            var blob = Assert.Single(received.Blobs, item => item.Hash == path.Blob);
+            Assert.Equal(expected.LongLength, blob.Size);
+            // Resolve the reconstructed reference against the synthetic capture's local store.
+            var (hold, problem) = await store.HoldAsync(blob, CancellationToken.None);
+            using var held = hold;
+            Assert.True(held is not null, problem);
+            using var actual = new MemoryStream();
+            await held.Stream.CopyToAsync(actual);
+            Assert.Equal(expected, actual.ToArray());
+        }
         Assert.NotNull(entry.Profile);
         Assert.Equal(entry.Profile, received.Profile);
     }

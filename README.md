@@ -8,7 +8,7 @@ the game server.
 
 The plugin requires an operator-provided compatible server address. A new
 install has no server address set; enter the one you were given in
-**Settings → Server**.
+**Settings → Connection**, then select **Save connection**.
 
 ## Building
 

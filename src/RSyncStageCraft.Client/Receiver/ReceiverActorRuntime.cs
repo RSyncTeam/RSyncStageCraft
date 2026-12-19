@@ -146,12 +146,12 @@ public sealed class ReceiverActorRuntime : IReceiverActorSessionRuntime
         // Intake (activation, snapshots, events) follows connection readiness.
         // Work that touches the game follows its apply domain, closed while
         // that domain is being reset (host loss, or a location change).
+        Authority = new ReceiverApplyAuthority();
         localObjectReadiness = new DomainGatedReadiness(
             localObjectApplyReadiness ?? readiness,
-            LocalObjectDomain);
+            LocalObjectDomain, Authority);
         localObjectOwnershipDiagnostics =
             localObjectRuntime as ILocalObjectRuntimeOwnershipDiagnostics;
-        Authority = new ReceiverApplyAuthority();
         ReceiverLocalObjectIngress? localObjectIngress = null;
         if (localObjectRuntime is not null)
         {
