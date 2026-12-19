@@ -199,8 +199,9 @@ internal sealed class ApplyDomainGate
 
 /// <summary>
 /// Apply readiness for one domain: the domain's own readiness, closed while
-/// the domain is being reset. Lock order is readiness, then domain gate, then
-/// the guarded operation's own locks.
+/// the domain is being reset. Worker admission takes readiness, then apply
+/// authority, then the domain. A host release under authority can synchronously
+/// request a domain reset, so never wait for authority while holding the domain.
 /// </summary>
 internal sealed class DomainGatedReadiness :
     IReceiverReadinessPort,
@@ -209,14 +210,18 @@ internal sealed class DomainGatedReadiness :
     private readonly IReceiverReadinessPort inner;
     private readonly IReceiverReadinessAdmissionFence? innerFence;
     private readonly ApplyDomainGate domain;
+    private readonly ReceiverApplyAuthority authority;
 
-    internal DomainGatedReadiness(IReceiverReadinessPort inner, ApplyDomainGate domain)
+    internal DomainGatedReadiness(
+        IReceiverReadinessPort inner, ApplyDomainGate domain, ReceiverApplyAuthority authority)
     {
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentNullException.ThrowIfNull(domain);
+        ArgumentNullException.ThrowIfNull(authority);
         this.inner = inner;
         innerFence = inner as IReceiverReadinessAdmissionFence;
         this.domain = domain;
+        this.authority = authority;
     }
 
     /// <summary>The domain's own readiness, ignoring an in-progress reset.</summary>
@@ -240,22 +245,16 @@ internal sealed class DomainGatedReadiness :
     bool IReceiverReadinessAdmissionFence.TryExecuteIfReady<T>(Func<T> operation, out T result)
     {
         ArgumentNullException.ThrowIfNull(operation);
-        if (innerFence is not null)
-        {
-            var entered = innerFence.TryExecuteIfReady(
-                () => domain.TryRunIfOpen(operation, out var value)
-                    ? (Open: true, Value: value)
-                    : (Open: false, Value: default(T)!),
-                out var guarded);
-            result = guarded.Value;
-            return entered && guarded.Open;
-        }
+        T value = default!;
+        bool Admit() =>
+            authority.Current is { } session &&
+            authority.TryExecute(session, () => domain.TryRunIfOpen(operation, out value), out var open) &&
+            open;
 
-        if (!IsDomainReady)
-        {
-            result = default!;
-            return false;
-        }
-        return domain.TryRunIfOpen(operation, out result);
+        var admitted = innerFence is null
+            ? IsDomainReady && Admit()
+            : innerFence.TryExecuteIfReady(Admit, out var entered) && entered;
+        result = value;
+        return admitted;
     }
 }

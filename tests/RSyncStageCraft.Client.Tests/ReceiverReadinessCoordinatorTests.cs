@@ -36,6 +36,7 @@ public sealed class ReceiverReadinessCoordinatorTests
         readiness.Update(new(true, true, true, false, true));
         readiness.Update(ready);
         Assert.False(readiness.IsReady);
+        Assert.False(readiness.LocalObjects.IsReady);
         Assert.False(fence.TryExecuteIfReady(() => 3, out _));
     }
 
@@ -173,8 +174,10 @@ public sealed class ReceiverReadinessCoordinatorTests
         Assert.Same(loss, recovery.PendingLoss);
         Assert.Equal(ready, readiness.Current);
         Assert.False(readiness.IsReady);
+        Assert.False(readiness.LocalObjects.IsReady);
         Assert.True(readiness.CompleteLifecycleLoss(loss));
         Assert.True(readiness.IsReady);
+        Assert.True(readiness.LocalObjects.IsReady);
         Assert.False(readiness.CompleteLifecycleLoss(loss));
     }
 

@@ -1,12 +1,72 @@
 #nullable enable
 using RSyncStageCraft.Core.Protocol;
 using RSyncStageCraft.Core.Receiver;
+using RSyncStageCraft.Core.Receiver.Ports;
 
 namespace RSyncStageCraft.Tests;
 
 /// <summary>Kind-scoped local-object resets (GPose/cutscene redraw actors only).</summary>
 public sealed class ApplyDomainGateScopeTests
 {
+    [Fact]
+    public async Task ResetCompletesBeforeWaitingWorkerCanEnterDomain()
+    {
+        var session = new ReceiverSessionKey(1, 1, 1);
+        var authority = new ReceiverApplyAuthority();
+        Assert.True(authority.TryActivate(session));
+        var domain = new ApplyDomainGate();
+        var readiness = new ReceiverReadinessCoordinator();
+        readiness.Update(new(true, true, true, true, true));
+        IReceiverReadinessAdmissionFence admission =
+            new DomainGatedReadiness(readiness.LocalObjects, domain, authority);
+
+        var limit = TimeSpan.FromSeconds(5);
+        using var resetComplete = new ManualResetEventSlim();
+        Thread? contender = null;
+        var ran = false;
+        Task<bool>? worker = null;
+        Task reset = Task.CompletedTask;
+        try
+        {
+            Assert.True(authority.TryExecute(session, () =>
+            {
+                worker = Task.Factory.StartNew(() =>
+                {
+                    // Only authority is contended after this handshake. With
+                    // inverted admission the worker waits inside the domain.
+                    Volatile.Write(ref contender, Thread.CurrentThread);
+                    return admission.TryExecuteIfReady(() =>
+                    {
+                        ran = true;
+                        return authority.IsCurrent(session);
+                    }, out _);
+                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref contender) is { } thread &&
+                    (thread.ThreadState & ThreadState.WaitSleepJoin) != 0, limit),
+                    "Worker did not reach the authority wait.");
+
+                // Bound the reset wait so even the inverted order releases
+                // authority and lets both participants finish.
+                reset = Task.Factory.StartNew(() =>
+                {
+                    domain.RequestReset(RscObjectKind.Actor);
+                    resetComplete.Set();
+                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                return resetComplete.Wait(limit);
+            }, out var resetWhileHeld));
+            Assert.True(resetWhileHeld, "Worker held the domain while waiting for authority.");
+        }
+        finally
+        {
+            if (worker is not null)
+                await Task.WhenAll(worker, reset).WaitAsync(limit);
+        }
+
+        Assert.False(await worker!);
+        Assert.False(ran);
+        Assert.Equal(ApplyDomainPhase.Cleaning, domain.Phase);
+    }
+
     [Fact]
     public void AScopedResetReleasesOnlyItsKindAndAWiderResetSupersedesIt()
     {

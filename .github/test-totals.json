@@ -1,13 +1,13 @@
 {
   "format": "rsc-test-totals 1",
   "Release": {
-    "RSyncStageCraft.Client.Tests": 2975,
+    "RSyncStageCraft.Client.Tests": 2978,
     "RSyncStageCraft.Protocol.Tests": 500,
-    "RSyncStageCraft.Plugin.Tests": 756
+    "RSyncStageCraft.Plugin.Tests": 757
   },
   "Debug": {
-    "RSyncStageCraft.Client.Tests": 2975,
+    "RSyncStageCraft.Client.Tests": 2978,
     "RSyncStageCraft.Protocol.Tests": 500,
-    "RSyncStageCraft.Plugin.Tests": 795
+    "RSyncStageCraft.Plugin.Tests": 796
   }
 }

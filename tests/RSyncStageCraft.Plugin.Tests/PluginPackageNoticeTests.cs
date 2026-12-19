@@ -1,6 +1,9 @@
 #nullable enable
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+using System.Text.Json;
 
 namespace RSyncStageCraft.Tests;
 
@@ -50,6 +53,23 @@ public sealed class PluginPackageNoticeTests
         Assert.StartsWith("Licence: AGPL-3.0-only", lines[2], StringComparison.Ordinal);
         Assert.Contains("(see licenses/LICENSE)", lines[2], StringComparison.Ordinal);
         Assert.Contains("licenses/THIRD-PARTY-NOTICES.md", lines[2], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void InstallerManifestMatchesThePluginVersionAndReleaseIcon()
+    {
+        const string version = "1.0.0.1";
+        var package = ReadPackage();
+        using var plugin = new PEReader(new MemoryStream(package["RSyncStageCraft.dll"]));
+        Assert.Equal(version, plugin.GetMetadataReader().GetAssemblyDefinition().Version.ToString());
+        using var document = JsonDocument.Parse(package["RSyncStageCraft.json"]);
+        var manifest = document.RootElement;
+        Assert.Equal("RSyncStageCraft", manifest.GetProperty("InternalName").GetString());
+        Assert.Equal(version, manifest.GetProperty("AssemblyVersion").GetString());
+        Assert.Equal("https://github.com/RSyncTeam/RSyncStageCraft", manifest.GetProperty("RepoUrl").GetString());
+        Assert.Equal("https://github.com/RSyncTeam/RSyncStageCraft/releases/download/v1.0.0.1/icon.png",
+            manifest.GetProperty("IconUrl").GetString());
+        Assert.Equal(15, manifest.GetProperty("DalamudApiLevel").GetInt32());
     }
 
     [Fact]

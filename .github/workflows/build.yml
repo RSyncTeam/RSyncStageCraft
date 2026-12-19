@@ -30,6 +30,8 @@ env:
 
 jobs:
   build:
+    outputs:
+      payload: ${{ steps.payload.outputs.sha256 }}
     strategy:
       fail-fast: false
       matrix:
@@ -380,10 +382,46 @@ jobs:
             Write-Host "::notice title=Plugin SHA-256 $($_.Name)::$hash"
           }
 
+    - name: Fingerprint the tested Release assemblies and manifest
+      id: payload
+      if: matrix.configuration == 'Release'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $names = @('RSyncStageCraft.dll','RSyncStageCraft.Client.dll','RSyncStageCraft.Protocol.dll','Glamourer.Api.dll','Penumbra.Api.dll','RSyncStageCraft.json')
+        $archives = @(Get-ChildItem src/RSyncStageCraft/bin/Release -Recurse -File -Filter latest.zip)
+        if ($archives.Count -ne 1) { throw 'Expected a single tested ZIP' }
+        $tested = [IO.Compression.ZipFile]::OpenRead($archives[0].FullName)
+        try {
+          $fingerprint = foreach ($name in $names) {
+            $entries = @($tested.Entries | Where-Object { $_.FullName -ceq $name })
+            if ($entries.Count -ne 1) { throw 'Missing or duplicate tested member' }
+            $stream = $entries[0].Open()
+            try { $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) }
+            finally { $stream.Dispose() }
+            $roots = @('src/RSyncStageCraft/bin/Release')
+            if ($name.EndsWith('.dll')) { $roots += 'tests/RSyncStageCraft.Plugin.Tests/bin/Release' }
+            if ($name -in 'RSyncStageCraft.Client.dll','RSyncStageCraft.Protocol.dll') { $roots += 'tests/RSyncStageCraft.Client.Tests/bin/Release' }
+            if ($name -eq 'RSyncStageCraft.Protocol.dll') { $roots += 'tests/RSyncStageCraft.Protocol.Tests/bin/Release' }
+            foreach ($root in $roots) {
+              $files = @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter $name)
+              if (!$files.Count) { throw 'Missing tested build output' }
+              foreach ($file in $files) {
+                if ((Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash -cne $hash) { throw 'Test output mismatch' }
+              }
+            }
+            Write-Host "::notice title=Tested Release SHA-256 ${name}::$hash"
+            $hash
+          }
+          "sha256=$($fingerprint -join ',')" >> $env:GITHUB_OUTPUT
+        } finally { $tested.Dispose() }
+
   # Only a main push can store the package, after both builds pass.
   package-release:
     name: package (Release)
     needs: build
+    env:
+      TESTED_PAYLOAD: ${{ needs.build.outputs.payload }}
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: windows-2022
     timeout-minutes: 30
@@ -494,7 +532,8 @@ jobs:
       run: |
         $ErrorActionPreference = 'Stop'
         $repo = 'https://github.com/RSyncTeam/RSyncStageCraft'
-        $version = '1.0.0.0'
+        $version = '1.0.0.1'
+        $iconUrl = 'https://github.com/RSyncTeam/RSyncStageCraft/releases/download/v1.0.0.1/icon.png'
         if ($env:EVENT_SHA -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing event commit' }
         $files = @('Glamourer.Api.dll','Penumbra.Api.dll','RSyncStageCraft.dll','RSyncStageCraft.pdb',
           'RSyncStageCraft.Client.dll','RSyncStageCraft.Client.pdb','RSyncStageCraft.Protocol.dll',
@@ -519,7 +558,9 @@ jobs:
           if ($seen.Count -ne $files.Count) { throw 'Missing package member' }
           $utf = [Text.UTF8Encoding]::new($false,$true)
           $manifest = $utf.GetString($parts['RSyncStageCraft.json']) | ConvertFrom-Json -AsHashtable
-          if ($manifest.InternalName -cne 'RSyncStageCraft' -or $manifest.AssemblyVersion -cne $version -or
+          if ($manifest.InternalName -cne 'RSyncStageCraft' -or $manifest.AssemblyVersion -isnot [string] -or
+              !$manifest.AssemblyVersion.Equals($version, [StringComparison]::Ordinal) -or
+              $manifest.IconUrl -isnot [string] -or !$manifest.IconUrl.Equals($iconUrl, [StringComparison]::Ordinal) -or
               $manifest.RepoUrl -cne $repo -or $manifest.DalamudApiLevel -ne 15) { throw 'Incorrect manifest identity' }
           $notice = $utf.GetString($parts['SOURCE.txt']).TrimEnd([char[]]"`r`n") -split '\r?\n'
           if ($notice.Count -ne 3 -or $notice[0] -cne "RSyncStageCraft source code: $repo" -or
@@ -539,6 +580,16 @@ jobs:
           if (!$utf.GetString($parts['licenses/THIRD-PARTY-NOTICES.md']).ReplaceLineEndings().Contains($mit)) {
             throw 'Protocol notice missing'
           }
+          $names = @('RSyncStageCraft.dll','RSyncStageCraft.Client.dll','RSyncStageCraft.Protocol.dll','Glamourer.Api.dll','Penumbra.Api.dll','RSyncStageCraft.json')
+          $packaged = foreach ($name in $names) {
+            [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$parts[$name]))
+          }
+          if (!$env:TESTED_PAYLOAD -or ![string]::Equals(($packaged -join ','), $env:TESTED_PAYLOAD, [StringComparison]::Ordinal)) {
+            throw 'Packaged assemblies or manifest differ from the tested Release build'
+          }
+          for ($i = 0; $i -lt $names.Count; $i++) {
+            Write-Host "::notice title=Packaged Release SHA-256 $($names[$i])::$($packaged[$i])"
+          }
           $dllHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($parts['RSyncStageCraft.dll']))
           Write-Host "::notice title=Verified package::$version, 14 members, commit $env:EVENT_SHA, plugin $dllHash"
         } finally { $archive.Dispose() }
@@ -557,8 +608,7 @@ jobs:
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             Write-Host "::notice title=Release package SHA-256 $($_.Name)::$hash"
           }
-        # These are the uploaded package's own hashes, from this job's build. The build jobs' "Plugin SHA-256" notices
-        # are the tested Release build's; the two are reported separately and are never assumed to be equal.
+        # Compare the five DLLs and manifest above. Archive timestamps may differ between builds.
 
     - name: Store the Release package
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
