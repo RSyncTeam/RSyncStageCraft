@@ -235,7 +235,7 @@ public sealed class MessageTextTests
     public void FurnitureNotDrawnTextsMatchTheDesignAndKeepThePartsForTheLog()
     {
         var multipart = new FurnitureSupport(FurnitureSupportStatus.Multipart) { Detail = "2 Model " + SentinelPath };
-        Assert.Equal("Has several parts (for example a built-in light); this version draws single-model items only.",
+        Assert.Equal("This layout contains parts RSC cannot draw together.",
             multipart.Describe());
         Assert.Equal("Multipart item: 2 Model " + SentinelPath, multipart.DescribeForLog());
         Assert.Equal("Its model file is missing on this client; repair the game files in the launcher.",
@@ -274,8 +274,7 @@ public sealed class MessageTextTests
     {
         Assert.Equal("Connect first.", PlaceBlock.Reason(false, false, "x", false));
         Assert.Equal("Your location is not known here.", PlaceBlock.Reason(true, false, "x", false));
-        Assert.Equal("This item cannot be shared: Has several parts (for example a built-in light); this version draws " +
-                     "single-model items only.",
+        Assert.Equal("This item cannot be shared: This layout contains parts RSC cannot draw together.",
             PlaceBlock.Reason(true, true, FurnitureSupport.MultipartText, false));
         Assert.Equal("Wait until the current move is saved.", PlaceBlock.Reason(true, true, null, false));
         Assert.Null(PlaceBlock.Reason(true, true, null, true));

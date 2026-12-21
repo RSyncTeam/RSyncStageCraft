@@ -1480,7 +1480,7 @@ public sealed class ActorLocalObjectHostTests
     {
         public nint Create(string modelPath) => 0;
         public bool IsLoaded(nint instance) => false;
-        public void SetTransform(nint instance, Vector3 position, Quaternion rotation, bool loaded) { }
+        public void SetTransform(nint instance, Vector3 position, Quaternion rotation, Vector3 scale, bool loaded) { }
         public void Show(nint instance) { }
         public bool TrySetStain(nint instance, FurnitureStainColor color) => false;
         public void Destroy(nint instance) { }

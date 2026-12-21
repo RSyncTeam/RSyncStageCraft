@@ -1359,8 +1359,10 @@ public sealed class ClientAuthenticationCoordinatorTests
             if (ThrowOnAbort) throw new IOException("private abort details");
         }
 
-        public override WebSocketCloseStatus? CloseStatus => null;
-        public override string? CloseStatusDescription => null;
+        internal WebSocketCloseStatus? ReportedClose { get; init; }
+        internal string? ReportedReason { get; init; }
+        public override WebSocketCloseStatus? CloseStatus => ReportedClose;
+        public override string? CloseStatusDescription => ReportedReason;
         public override WebSocketState State =>
             Disposed ? WebSocketState.Closed : Aborted ? WebSocketState.Aborted : WebSocketState.Open;
         public override string? SubProtocol => null;

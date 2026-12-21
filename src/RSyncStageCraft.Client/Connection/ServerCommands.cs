@@ -21,9 +21,12 @@ public sealed record ServerCommandResult(
     ProtocolRejectReason? RejectReason = null,
     string? Detail = null)
 {
+    // Advisory only. A pending reclamation remains a rejected mutation.
+    public RestoreStatusCompleted? RefreshedStatus { get; init; }
+    public object? SceneReply { get; init; }
     public bool OutcomeUnknown { get; init; }
 
-    public bool Completed => Status == ServerCommandStatus.Completed && Completion is not null;
+    public bool Completed => Status == ServerCommandStatus.Completed && (Completion is not null || SceneReply is not null);
 
     /// <summary>Refused for an unknown reason, and the fallback for any undefined status.</summary>
     public const string RefusedByServer = "Refused by the server.";
@@ -52,6 +55,20 @@ public sealed record ServerCommandResult(
 
     public static string DescribeRejection(ProtocolRejectReason? reason) => reason switch
     {
+        ProtocolRejectReason.PreviewExpired or ProtocolRejectReason.PreviewStale =>
+            "The preview expired or changed. Preview again before clearing.",
+        ProtocolRejectReason.RecoveryUnavailable or ProtocolRejectReason.RecoveryChanged =>
+            "The saved selection changed or expired. Check what is available to restore.",
+        ProtocolRejectReason.OperationExpired or ProtocolRejectReason.OperationSequenceMismatch or ProtocolRejectReason.ServerIncarnationChanged =>
+            "The previous result is uncertain. Refresh the scene and check it before trying again.",
+        ProtocolRejectReason.RecoveryCapacityExceeded => "There is no room for another recovery. Nothing was cleared.",
+        ProtocolRejectReason.ReclamationPending => "Waiting for deleted objects to release space. Check capacity again shortly.",
+        ProtocolRejectReason.PersistenceFailed => "The server could not save the scene. Ask the host to check storage.",
+        ProtocolRejectReason.SceneTooLarge => "The scene would be too large. Try fewer objects.",
+        ProtocolRejectReason.InvalidLayout => "The layout is invalid. Check its contents.",
+        ProtocolRejectReason.ConfirmationRequired => "Review and confirm the selection first.",
+        ProtocolRejectReason.OperationInProgress => "Wait for the current scene change to finish.",
+        ProtocolRejectReason.NothingEligible => "No matching objects were found here.",
         ProtocolRejectReason.LocationMismatch => "Refused: this scene belongs to another place.",
         ProtocolRejectReason.LocationRequired => "Refused: the scene has no location.",
         ProtocolRejectReason.InvalidModelIdentity => "Refused: not a valid furniture item or light.",

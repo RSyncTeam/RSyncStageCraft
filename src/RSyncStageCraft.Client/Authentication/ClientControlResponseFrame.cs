@@ -46,6 +46,22 @@ internal sealed class ClientControlResponseFrame
         var envelope = message.Envelope;
         switch (message.Payload)
         {
+            case PreviewClearCompleted preview when envelope.MessageType == ObjectProtocolMessageType.PreviewClearCompleted &&
+                preview.IsValid && preview.RequestId == envelope.MessageId:
+                frame = new(envelope, preview);
+                return true;
+            case RestoreStatusCompleted status when envelope.MessageType == ObjectProtocolMessageType.RestoreStatusCompleted &&
+                status.IsValid && status.RequestId == envelope.MessageId:
+                frame = new(envelope, status);
+                return true;
+            case SceneOperationCompleted operation when envelope.MessageType == ObjectProtocolMessageType.SceneOperationCompleted &&
+                operation.IsValid && operation.RequestId == envelope.MessageId:
+                frame = new(envelope, operation);
+                return true;
+            case SceneTransaction transaction when envelope.MessageType == ObjectProtocolMessageType.SceneTransaction:
+                if (!transaction.TryNormalize(out var normalizedTransaction)) return false;
+                frame = new(envelope, normalizedTransaction, transaction.Sequence);
+                return true;
             case ObjectMutationCompletion mutation when envelope.MessageType == ObjectProtocolMessageType.ObjectMutationCompleted &&
                 mutation.IsValid && mutation.RequestId == envelope.MessageId:
                 frame = new(envelope, mutation);

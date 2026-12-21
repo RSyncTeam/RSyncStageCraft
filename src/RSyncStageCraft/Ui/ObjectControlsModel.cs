@@ -330,3 +330,34 @@ internal static class ObjectPanel
         return Vector2.Min(new Vector2(408, height) * scale, viewport);
     }
 }
+
+/// <summary>Logical heights survive scale changes. A new selection starts in automatic mode.</summary>
+internal sealed class ObjectPanelHeight
+{
+    private int selection = -1;
+    private float? measured;
+    private float? manual;
+
+    internal Vector2 Size(int current, RscObjectKind? kind, float scale, Vector2 viewport, float? top = null)
+    {
+        var size = ObjectPanel.Size(kind, scale, viewport);
+        if (selection == current && (manual ?? measured) is { } height)
+            size.Y = Math.Min(viewport.Y, MathF.Ceiling(Math.Max(140, height) * scale));
+        // Prefer scrolling over moving the window when content expands near the bottom.
+        if (top is { } y && y >= 0 && viewport.Y - y >= 140 * scale)
+            size.Y = Math.Min(size.Y, viewport.Y - y);
+        return size;
+    }
+
+    internal void Measure(int current, float pixels, float scale)
+    {
+        if (current != selection) manual = null;
+        selection = current;
+        measured = pixels / scale;
+    }
+
+    internal void Resize(float pixels, float scale, float viewportHeight) =>
+        manual = Math.Clamp(pixels / scale, 140, Math.Max(140, viewportHeight / scale));
+
+    internal void Automatic() => manual = null;
+}

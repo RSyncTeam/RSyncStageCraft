@@ -114,3 +114,10 @@ internal interface ILocalObjectDesiredFence
         Func<T> operation,
         out T result);
 }
+
+// Metadata only. Called under the current desired-state fence, never touches native objects.
+internal interface IFurnitureLoadFailureSink
+{
+    void FailedToLoad(FurnitureState item);
+    void ForgetReport(RscObjectId id);
+}

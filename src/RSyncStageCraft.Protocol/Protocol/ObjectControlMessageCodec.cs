@@ -179,6 +179,14 @@ public sealed class ObjectControlMessageCodec
     private static bool CorrelationMatches(SessionMessageEnvelope envelope, object payload) =>
         payload switch
         {
+            PreviewClearRequest value => value.RequestId == envelope.MessageId,
+            CommitClearRequest value => value.RequestId == envelope.MessageId,
+            GetRestoreStatusRequest value => value.RequestId == envelope.MessageId,
+            CommitRestoreRequest value => value.RequestId == envelope.MessageId,
+            ImportLayoutRequest value => value.RequestId == envelope.MessageId,
+            PreviewClearCompleted value => value.RequestId == envelope.MessageId,
+            RestoreStatusCompleted value => value.RequestId == envelope.MessageId,
+            SceneOperationCompleted value => value.RequestId == envelope.MessageId,
             ObjectEventBatchCompletion value => value.RequestId == envelope.MessageId,
             SceneSaveCompletion value => value.RequestId == envelope.MessageId,
             SceneReadCompletion value => value.RequestId == envelope.MessageId,
@@ -188,9 +196,18 @@ public sealed class ObjectControlMessageCodec
             _ => true,
         };
 
-    /// <summary>The payload type of a message type with a protocol 7 wire route, or null (retired or unknown: refused).</summary>
+    /// <summary>The payload type of a message type with a current wire route, or null (retired or unknown: refused).</summary>
     private static Type? PayloadType(ObjectProtocolMessageType type) => type switch
     {
+        ObjectProtocolMessageType.PreviewClear => typeof(PreviewClearRequest),
+        ObjectProtocolMessageType.CommitClear => typeof(CommitClearRequest),
+        ObjectProtocolMessageType.GetRestoreStatus => typeof(GetRestoreStatusRequest),
+        ObjectProtocolMessageType.CommitRestore => typeof(CommitRestoreRequest),
+        ObjectProtocolMessageType.ImportLayout => typeof(ImportLayoutRequest),
+        ObjectProtocolMessageType.PreviewClearCompleted => typeof(PreviewClearCompleted),
+        ObjectProtocolMessageType.RestoreStatusCompleted => typeof(RestoreStatusCompleted),
+        ObjectProtocolMessageType.SceneOperationCompleted => typeof(SceneOperationCompleted),
+        ObjectProtocolMessageType.SceneTransaction => typeof(SceneTransaction),
         ObjectProtocolMessageType.CreateObject => typeof(CreateObjectRequest),
         ObjectProtocolMessageType.UpdateObject => typeof(UpdateObjectRequest),
         ObjectProtocolMessageType.DeleteObject => typeof(DeleteObjectRequest),
@@ -214,6 +231,13 @@ public sealed class ObjectControlMessageCodec
 
     private static bool PayloadIsValid(object payload) => payload switch
     {
+        PreviewClearRequest value => value.IsValid,
+        CommitClearRequest value => value.IsValid,
+        GetRestoreStatusRequest value => value.IsValid,
+        CommitRestoreRequest value => value.IsValid,
+        PreviewClearCompleted value => value.IsValid,
+        RestoreStatusCompleted value => value.IsValid,
+        SceneOperationCompleted value => value.IsValid,
         CreateObjectRequest value => value.IsValid,
         UpdateObjectRequest value => value.IsValid,
         DeleteObjectRequest value => value.IsValid,
@@ -235,6 +259,18 @@ public sealed class ObjectControlMessageCodec
 
     private static bool TryNormalizePayload(object payload, out object normalized)
     {
+        if (payload is ImportLayoutRequest layout)
+        {
+            var accepted = layout.TryNormalize(out var copy);
+            normalized = copy;
+            return accepted;
+        }
+        if (payload is SceneTransaction transaction)
+        {
+            var accepted = transaction.TryNormalize(out var copy);
+            normalized = copy;
+            return accepted;
+        }
         if (payload is ObjectSnapshotCompletion completed)
         {
             var accepted = completed.TryNormalize(out var normalizedCompletion);
@@ -303,8 +339,27 @@ public sealed class ObjectControlMessageCodec
             MaxDepth = MaximumDepth,
             TypeInfoResolver = resolver,
         };
+        options.Converters.Add(new WireEnum<ObjectProtocolMessageType>());
+        options.Converters.Add(new WireEnum<ProtocolRejectReason>());
+        options.Converters.Add(new WireEnum<SceneOperationKind>());
+        options.Converters.Add(new WireEnum<RscObjectKind>());
         options.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false));
         return options;
+    }
+
+    // The general enum converter accepts case variants and comma-separated
+    // combinations. Each wire tag here must be exactly one declared camelCase name.
+    private sealed class WireEnum<T> : JsonConverter<T> where T : struct, Enum
+    {
+        private static readonly Dictionary<string, T> Values = Enum.GetValues<T>()
+            .ToDictionary(value => JsonNamingPolicy.CamelCase.ConvertName(value.ToString()), StringComparer.Ordinal);
+
+        public override T Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            reader.TokenType == JsonTokenType.String && Values.TryGetValue(reader.GetString()!, out var value)
+                ? value : throw new JsonException();
+
+        public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(JsonNamingPolicy.CamelCase.ConvertName(value.ToString()));
     }
 
     private static JsonPolymorphismOptions Union(params JsonDerivedType[] types)

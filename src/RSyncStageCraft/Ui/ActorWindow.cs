@@ -179,15 +179,12 @@ internal sealed class ActorWindow
     }
 
     private ActorState? NonHumanStateHere(RscObjectId? objectId, SceneLocation? scene) =>
-        objectId is { } id && scene is { } place
-            ? connection.Runtime.DesiredLocalObjects().OfType<ActorState>()
-                .FirstOrDefault(actor => actor.ObjectId == id && actor.Location == place)
-            : null;
+        objectId is { } id && scene is { } place &&
+        connection.Runtime.DesiredLocalObject(id) is ActorState actor && actor.Location == place ? actor : null;
 
     /// <summary>Whether this id is a desired non-human of this scene (the same snapshot the list reads).</summary>
     private bool NonHumanHere(RscObjectId? objectId, SceneLocation? scene) =>
-        objectId is { } id && scene is { } place &&
-        connection.Runtime.DesiredLocalObjects().OfType<ActorState>().Any(actor => actor.ObjectId == id && actor.Location == place);
+        NonHumanStateHere(objectId, scene) is not null;
 
     private void DrawMessages()
     {

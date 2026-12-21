@@ -16,7 +16,7 @@ namespace RSyncStageCraft.Ui;
 /// <para>Object controls calls <see cref="DrawSelectedHere"/> for the selection. Reset delete confirmation
 /// when the selection or scene changes or the target leaves.</para>
 /// </summary>
-internal sealed class FurnitureWindow
+internal sealed partial class FurnitureWindow
 {
     private static float PlacedRow => UiText.Scaled(28f);
     private const float PropertiesIcon = 56f;
@@ -30,6 +30,7 @@ internal sealed class FurnitureWindow
     private readonly FurnitureCatalogBrowser browser;
     private readonly SceneSearch dyeSearch = new();
     private EditContext? dyeContext;
+    private readonly PlacedFurnitureRows placedRows = new();
     private readonly SceneSearch placedSearch = new();
     private readonly SceneSearch catalogSearch = new();
     private readonly Lazy<FurnitureCategories> categories = new(() => FurnitureCategories.Load(Plugin.DataManager));
@@ -61,7 +62,13 @@ internal sealed class FurnitureWindow
         this.location = location;
         this.pose = pose;
         this.selection = selection;
-        browser = new FurnitureCatalogBrowser(connection.Resolver.Catalog);
+        connection.Configuration.Building ??= new();
+        Preferences.Favorites ??= [];
+        if (!BuildingPreferences.Distances.Contains(Preferences.Distance))
+            Preferences.Distance = .1f;
+        if (!BuildingPreferences.Angles.Contains(Preferences.Degrees))
+            Preferences.Degrees = 15;
+        browser = new FurnitureCatalogBrowser(connection.Resolver);
     }
 
     /// <summary>Draws the tab's content. The main window handles scrolling over scrub fields.</summary>
@@ -88,11 +95,11 @@ internal sealed class FurnitureWindow
     {
         if (location()?.Scene is not { } place || connection.Gizmo.View.Selected is not { } chosen)
             return false;
-        var selected = connection.Runtime.DesiredLocalObjects()
-            .FirstOrDefault(state => state is FurnitureState or LightState && state.Location == place && state.ObjectId == chosen);
+        var selected = SelectedHere(chosen, place);
         if (selected is null)
             return false;
         var connected = connection.Service.Status.IsConnected;
+        DrawBuildingTools(selected);
         if (selected is LightState light)
             DrawLightProperties(connected, light, connection.Gizmo.View, pose());
         else
@@ -105,9 +112,12 @@ internal sealed class FurnitureWindow
     /// drawn: a selection or scene change, or an armed item or light that is
     /// no longer in this scene's desired objects, disarms Confirm delete.
     /// </summary>
+    internal void StopCatalogue() => browser.Dispose();
+
     internal void ObserveSelection()
     {
         var scene = location()?.Scene;
+        ObserveDuplicate(scene);
         var selected = connection.Gizmo.View.Selected;
         // A session or account change also disarms, even while the object is still desired.
         deletion.ObserveSelection(selected, scene, deletion.Armed is null || PlacedHere(selected, scene), connection.Service.SessionSerial);
@@ -124,6 +134,11 @@ internal sealed class FurnitureWindow
     {
         DiscardEdits();
         deletion.Disarm();
+        if (action == RowAction.Duplicate)
+        {
+            Duplicate(furniture);
+            return;
+        }
         if (action == RowAction.Delete)
         {
             var name = connection.Resolver.Catalog.Find(furniture.FurnitureIdentity).Row?.Name ?? furniture.FurnitureIdentity;
@@ -139,6 +154,11 @@ internal sealed class FurnitureWindow
     {
         DiscardEdits();
         deletion.Disarm();
+        if (action == RowAction.Duplicate)
+        {
+            Duplicate(light);
+            return;
+        }
         if (action == RowAction.Delete)
         {
             Send(connection.Editor.DeleteAsync(light), "Deleted the light.", light.ObjectId);
@@ -164,15 +184,10 @@ internal sealed class FurnitureWindow
 
     /// <summary>The selected desired furniture item or light of this scene, if any.</summary>
     private AuthoritativeObjectState? SelectedHere(RscObjectId? objectId, SceneLocation? scene) =>
-        objectId is { } id && scene is { } place
-            ? connection.Runtime.DesiredLocalObjects().FirstOrDefault(state =>
-                state is FurnitureState or LightState && state.ObjectId == id && state.Location == place)
-            : null;
+        objectId is { } id && scene is { } place && connection.Runtime.DesiredLocalObject(id) is { } state &&
+        state is FurnitureState or LightState && state.Location == place ? state : null;
 
-    /// <summary>Whether this id is a desired furniture item or light of this scene (the same snapshot the list reads).</summary>
-    private bool PlacedHere(RscObjectId? objectId, SceneLocation? scene) =>
-        objectId is { } id && scene is { } place &&
-        connection.Runtime.DesiredLocalObjects().Any(state => state is FurnitureState or LightState && state.ObjectId == id && state.Location == place);
+    private bool PlacedHere(RscObjectId? objectId, SceneLocation? scene) => SelectedHere(objectId, scene) is not null;
 
     private void DrawMessages()
     {
@@ -184,11 +199,12 @@ internal sealed class FurnitureWindow
 
     private void DrawCatalogue(bool connected, SceneLocation? here)
     {
-        if (!previewInitialized)
+        var chair = previewInitialized ? null : DefaultPreview(connection.Resolver.Catalog);
+        browser.Poll(chair?.Identity);
+        if (!previewInitialized && (chair == null || browser.Selected != null || browser.Inspected(chair.Identity) != null))
         {
             previewInitialized = true;
-            if (DefaultPreview(connection.Resolver.Catalog) is { } chair)
-                SelectCatalogue(chair);
+            if (chair != null && browser.Selected == null) SelectCatalogue(chair);
         }
 
         ImGui.TextUnformatted("Furniture preview");
@@ -239,10 +255,16 @@ internal sealed class FurnitureWindow
         SourceRadio("Indoor", FurnitureSourceFilter.Indoor);
         ImGui.SameLine();
         SourceRadio("Outdoor", FurnitureSourceFilter.Outdoor);
-        var changed = browser.SetFilter(catalogSearch.Query, sourceFilter);
+        ImGui.Checkbox("Favorites only", ref favoritesOnly);
+        if (!savedPreferences)
+            ImGui.TextColored(Bad, "Could not save preferences.");
+        var changed = browser.SetFilter(catalogSearch.Query, sourceFilter, favoritesOnly ? Preferences.Favorites : null);
         var rows = browser.Rows;
+        if (browser.Remaining > 0)
+            ImGui.TextDisabled($"Checking compatibility… {browser.Remaining} left");
         if (rows.Count == 0)
         {
+            if (browser.Remaining > 0) return;
             ImGui.TextDisabled("No matches. Try another name or switch to All.");
             return;
         }
@@ -257,6 +279,10 @@ internal sealed class FurnitureWindow
             var row = rows[index];
             var detail = categories.Value.For(row) is { } category
                 ? $"{category} / {SourceName(row.Source)}" : SourceName(row.Source);
+            if (browser.SoundUnavailable(row.Identity))
+                detail += " · Sound unavailable";
+            DrawStar(row.Identity);
+            ImGui.SameLine();
             if (RowSelectable(row.Identity, browser.Selected == row, height, row.IconId, row.Name, detail))
             {
                 SelectCatalogue(row);
@@ -275,8 +301,7 @@ internal sealed class FurnitureWindow
     {
         if (!browser.Select(row))
             return;
-        // Checks the item's layout on disk once; cached afterwards.
-        selectedSupport = connection.Resolver.Resolve(row.Identity);
+        selectedSupport = browser.Inspected(row.Identity);
     }
 
     private void DrawCatalogueSelection(bool connected, SceneLocation? here)
@@ -291,6 +316,8 @@ internal sealed class FurnitureWindow
             ImGui.TextWrapped(unsupported.Describe() + " Choose a different item.");
         else if (blocked is not null)
             ImGui.TextWrapped(blocked);
+        if (selected is not null && selectedSupport is { IsSupported: true, SoundUnavailable: true })
+            ImGui.TextDisabled("Sound unavailable");
         using (ImRaii.Disabled(blocked is not null || Volatile.Read(ref pending) > 0))
         {
             if (ImGui.Button("Place furniture") && selected is not null && player is not null)
@@ -338,26 +365,18 @@ internal sealed class FurnitureWindow
             return;
         }
 
-        var placed = connection.Runtime.DesiredLocalObjects()
-            .Where(state => state is FurnitureState or LightState && state.Location == place)
-            .OrderBy(state => state is LightState ? 1 : 0)
-            .ThenBy(state => state.ObjectId.Value)
-            .ToArray();
-        var lights = placed.Count(state => state is LightState);
-        var total = placed.Length;
         placedSearch.Draw("furniture-here", "Search furniture and lights");
         if (placedSearch.Changed)
             follow.Recheck();
-        if (placedSearch.Active)
+        if (placedSearch.Active && SelectedHere(selection.Selected, place) is { } selected && !MatchesSearch(selected)
+            && PanelWidgets.Reveal(PlacedName(selected), "furniture-here"))
         {
-            var hidden = placed.FirstOrDefault(item => item.ObjectId == selection.Selected && !MatchesSearch(item));
-            if (hidden is not null && PanelWidgets.Reveal(PlacedName(hidden), "furniture-here"))
-            {
-                placedSearch.Clear();
-                follow.Recheck();
-            }
-            placed = placed.Where(MatchesSearch).ToArray();
+            placedSearch.Clear();
+            follow.Recheck();
         }
+        var placed = placedRows.Read(connection.Runtime.DesiredLocalObjects(), place, placedSearch.Query, MatchesSearch);
+        var lights = placedRows.Lights;
+        var total = placedRows.Total;
         var prefix = placed.Length < total ? $"{placed.Length} shown · " : string.Empty;
         ImGui.TextDisabled($"{prefix}Furniture {total - lights} · Lights {lights}");
         HumanLookControls.Info($"{connection.Objects.OwnedCount} drawn on this client.");
@@ -696,24 +715,26 @@ internal sealed class FurnitureWindow
                 && id == entry.Id);
     }
 
-    private void PickDye(FurnitureState furniture, byte stain, bool fromPicker = true)
+    private bool PickDye(FurnitureState furniture, byte stain, bool fromPicker = true)
     {
         if (fromPicker)
         {
             ImGui.CloseCurrentPopup();
             if (dyeContext is null || dyeContext != EditControls.ContextOf(connection, furniture, location()?.Scene))
-                return;
+                return false;
         }
         if (connection.Current(furniture.ObjectId) != furniture || selection.Selected != furniture.ObjectId ||
             !connection.Service.Status.IsConnected || !connection.Gizmo.View.CanEdit || Volatile.Read(ref pending) > 0)
         {
             draftMessage = "The item or connection changed. Check the current dye.";
-            return;
+            return false;
         }
         if (furniture.Stain == stain)
-            return; // The dye it already has: nothing to send.
-        if (!connection.Gizmo.ApplyStain(furniture, stain))
-            draftMessage = "Another change is in progress; the dye was not changed.";
+            return false; // The dye it already has: nothing to send.
+        if (connection.Gizmo.ApplyStain(furniture, stain))
+            return true;
+        draftMessage = "Another change is in progress; the dye was not changed.";
+        return false;
     }
 
     private static bool DyeEntry(string id, uint? swatch, string name, bool selected)
@@ -782,7 +803,10 @@ internal sealed class FurnitureWindow
                 _ => "Drag the gizmo in the world.",
             });
         if (gizmo.Message is { } note)
-            ImGui.TextColored(Waiting, note);
+        {
+            using var color = ImRaii.PushColor(ImGuiCol.Text, Waiting);
+            ImGui.TextWrapped(note);
+        }
     }
 
     /// <summary>
@@ -791,7 +815,7 @@ internal sealed class FurnitureWindow
     /// </summary>
     private void DrawNotDrawnLink()
     {
-        var count = connection.Objects.Furniture.Unsupported.Count + connection.Objects.Lights.Unsupported.Count;
+        var count = connection.Objects.Furniture.TerminalCount + connection.Objects.Lights.Unsupported.Count;
         if (SceneHere.NotDrawnLink(count) is { } link)
         {
             ImGui.Spacing();

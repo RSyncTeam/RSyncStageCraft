@@ -48,18 +48,16 @@ internal sealed unsafe class BgObjectFurnitureBackend : IFurnitureSceneBackend
             bgObject->ModelResourceHandle->LoadState == LoadedState;
     }
 
-    public void SetTransform(nint instance, Vector3 position, Quaternion rotation, bool loaded)
+    public void SetTransform(nint instance, Vector3 position, Quaternion rotation, Vector3 scale, bool loaded)
     {
         var bgObject = (BgObject*)instance;
-        if (bgObject == null)
+        if (!loaded || bgObject == null)
             return;
         bgObject->Position = position;
         bgObject->Rotation = rotation;
-        // Furniture has no scale.
-        bgObject->Scale = Vector3.One;
+        // Model-local scale only. The shared item has no scale control.
+        bgObject->Scale = scale;
         ((DrawObject*)bgObject)->NotifyTransformChanged();
-        if (!loaded)
-            return;
         bgObject->UpdateTransforms(false);
     }
 

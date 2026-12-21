@@ -55,6 +55,12 @@ public sealed class HumanActorDesiredSet
         }
     }
 
+    internal bool Contains(RscObjectId id)
+    {
+        lock (gate)
+            return humans.ContainsKey(id);
+    }
+
     public int Count
     {
         get

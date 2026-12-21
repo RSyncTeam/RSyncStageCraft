@@ -94,6 +94,19 @@ public sealed class ReceiverActorRuntime : IReceiverActorSessionRuntime
     private readonly DomainGatedReadiness localObjectReadiness;
     private readonly LocalObjectOwnershipCleanup? localObjectOwnershipCleanup;
     private readonly LocalObjectApplyWorker? localObjectWorker;
+    private readonly IGameThreadDispatcher dispatcher;
+    private readonly LocalObjectRemovalExecutor? onThreadRemoval;
+    internal volatile bool DrainingForAdmission;
+
+    // Only used for serial releases inside the real dispatcher callback.
+    private sealed class OnGameThread : IGameThreadDispatcher
+    {
+        public Task<T> InvokeAsync<T>(Func<T> operation, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(operation());
+        }
+    }
     private readonly ReceiverApplyCleanup cleanup;
     private readonly ILocalObjectRuntimeOwnershipDiagnostics?
         localObjectOwnershipDiagnostics;
@@ -141,6 +154,7 @@ public sealed class ReceiverActorRuntime : IReceiverActorSessionRuntime
             throw new ArgumentOutOfRangeException(nameof(maximumCancellationCallbackWait));
         }
 
+        this.dispatcher = dispatcher;
         this.readiness = readiness;
         readinessAdmissionFence = readiness as IReceiverReadinessAdmissionFence;
         // Intake (activation, snapshots, events) follows connection readiness.
@@ -181,6 +195,8 @@ public sealed class ReceiverActorRuntime : IReceiverActorSessionRuntime
             var localObjectRemoval = new LocalObjectRemovalExecutor(
                 LocalObjectStore,
                 localObjectOwnershipCleanup);
+            onThreadRemoval = new LocalObjectRemovalExecutor(LocalObjectStore,
+                new LocalObjectOwnershipCleanup(LocalObjectLedger, new OnGameThread(), localObjectRuntime));
             localObjectWorker = new LocalObjectApplyWorker(
                 LocalObjectStore,
                 LocalObjectCoordinator,
@@ -229,6 +245,13 @@ public sealed class ReceiverActorRuntime : IReceiverActorSessionRuntime
         maximumCancellationCallbackWait;
     internal ReceiverActorEventIngress Events { get; }
     internal ReceiverActorSnapshotIngress Snapshots { get; }
+    internal void AdmitDeferred(ReceiverSessionKey session, int maximum) =>
+        Events.AdmitDeferred(session, maximum, LocalObjectStore,
+            limits.MaximumRetryActors - (LocalObjectRetries?.Count ?? 0),
+            id => !LocalObjectCoordinator!.Tracks(session, id) &&
+                !LocalObjectRetries!.Tracks(session, id) &&
+                !LocalObjectLedger!.TryGetObject(session, id, out _));
+
     internal DesiredLocalObjectStore? LocalObjectStore { get; }
     internal LocalObjectApplyCoordinator? LocalObjectCoordinator { get; }
     internal LocalObjectApplyRetryQueue? LocalObjectRetries { get; }
@@ -442,6 +465,14 @@ public sealed class ReceiverActorRuntime : IReceiverActorSessionRuntime
             : [];
     }
 
+    internal AuthoritativeObjectState? GetDesiredLocalObject(RscObjectId id)
+    {
+        ReceiverSessionKey? session;
+        lock (sessionGate)
+            session = currentSession;
+        return session is { } active ? LocalObjectStore?.GetDisplayState(active, id) : null;
+    }
+
     private bool IsReadyForApply() => localObjectReadiness.IsDomainReady;
 
     /// <summary>
@@ -575,11 +606,15 @@ public sealed class ReceiverActorRuntime : IReceiverActorSessionRuntime
             {
                 snapshot = Snapshots.AdmitPass(
                     session,
-                    limits.MaximumSnapshotAdmissionsPerPump);
+                    limits.MaximumSnapshotAdmissionsPerPump, deferOverflow: true);
             }
 
             if (IsReadyForActivation())
                 await AdvanceDomainResetsAsync(session, token).ConfigureAwait(false);
+
+            if (IsReadyForActivation() && !IsReadyForApply() && LocalObjectStore is not null)
+                Events.DrainUnowned(session, limits.MaximumCleanupEntriesPerPass, LocalObjectStore,
+                    LocalObjectLedger!, LocalObjectCoordinator!, LocalObjectRetries!);
 
             if (!IsReadyForActivation() || !IsReadyForApply())
                 return new(ReceiverActorPumpStatus.DependenciesUnavailable, snapshot);
@@ -587,6 +622,31 @@ public sealed class ReceiverActorRuntime : IReceiverActorSessionRuntime
             var promotedLocalRetries = localObjectWorker?.PromoteDueRetries(
                 now,
                 limits.MaximumRetryPromotionsPerPump) ?? 0;
+            AdmitDeferred(session, limits.MaximumSnapshotAdmissionsPerPump);
+            // Amortize framework hops without raising concurrency. No spawns or loads.
+            if (DrainingForAdmission && localObjectWorker is not null && LocalObjectCoordinator!.QueuedCount > 0)
+            {
+                var batch = await dispatcher.InvokeAsync(() =>
+                {
+                    var processed = new List<LocalObjectApplyWorkResult>();
+                    var maximum = Math.Min(16, limits.MaximumCleanupEntriesPerPass);
+                    while (processed.Count < maximum && !token.IsCancellationRequested)
+                    {
+                        var result = localObjectWorker.ProcessRemovalOnThread(now, token, onThreadRemoval!);
+                        if (!result.Processed) break;
+                        processed.Add(result);
+                    }
+                    return processed;
+                }, token).ConfigureAwait(false);
+                foreach (var result in batch)
+                    if (result.WaitingRemoval is { } waiting) Events.DeferRetry(waiting);
+                if (batch.Count > 0)
+                    return new(ReceiverActorPumpStatus.Ran, snapshot)
+                    {
+                        PromotedLocalRetries = promotedLocalRetries,
+                        LocalWork = batch,
+                    };
+            }
             var tasks = new Task<LocalObjectApplyWorkResult>[limits.MaximumConcurrentWorkers];
             for (var index = 0; index < tasks.Length; index++)
             {
@@ -596,6 +656,8 @@ public sealed class ReceiverActorRuntime : IReceiverActorSessionRuntime
             }
 
             var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+            foreach (var result in results)
+                if (result.WaitingRemoval is { } waiting) Events.DeferRetry(waiting);
             var localResults = results
                 .Where(result => result.Processed)
                 .ToArray();

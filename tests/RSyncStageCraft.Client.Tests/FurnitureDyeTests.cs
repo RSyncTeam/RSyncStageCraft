@@ -110,6 +110,7 @@ public sealed class FurnitureDyeHostTests
         Assert.Equal(ApplyPortStatus.Succeeded, host.ApplyOwned(spawned.Value, request.DesiredState).Status);
         Assert.True(live.Shown);
         Assert.Equal(defaultColor, live.Stain);
+        Assert.Equal(1, backend.TransformWrites);
         Assert.Equal(new byte[] { 12 }, asked);
 
         // No default stain in the layout: the plain model, no stain call.
@@ -321,6 +322,45 @@ public sealed class FurnitureDyeHostTests
         Assert.Contains(redrawn.Key, backend.Destroyed);
         Assert.Null(Assert.Single(backend.Live).Value.Stain);
         Assert.Equal(3, backend.Created);
+    }
+
+    [Fact]
+    public async Task MultipartShowFailureIsCompensatedAndRetryAndDyeReplaceTheEntireGroup()
+    {
+        var assets = new FakeFurnitureAssets();
+        assets.AddSingleModel(Stool);
+        var path = FurnitureModelPaths.MainModel(Stool.Source, Stool.ModelKey);
+        assets.Layouts[FurnitureModelPaths.Layout(Stool.Source, Stool.ModelKey)] =
+            [FakeFurnitureAssets.Model(path), FakeFurnitureAssets.Model(path, new(1, 0, 0))];
+        var backend = new GroupSimulator { ThrowShowAt = 2 };
+        var host = new FurnitureLocalObjectHost(
+            new FurnitureSupportResolver(new FurnitureCatalog([Stool]), assets), backend,
+            new FurnitureStainPalette([new FurnitureStainEntry(5, "Rose Pink", 0xE6C6B9, Native)]));
+        var fence = new Fence();
+        var reconciler = new LocalObjectReconciler(fence, new LocalObjectOwnershipLedger(4),
+            new Dispatcher(), host, new Ready());
+        var state = (FurnitureState)Request(Stool, stain: 0).DesiredState;
+
+        var failed = await Apply(fence, reconciler, state, 1);
+        Assert.Equal(LocalObjectReconcileStatus.TransientFailure, failed.Status);
+        Assert.Empty(backend.Live);
+        Assert.Equal(2, backend.Destroyed.Count);
+        Assert.Equal(0, host.OwnedCount);
+
+        backend.ThrowShowAt = 0;
+        var first = await Apply(fence, reconciler, state, 2);
+        Assert.Equal(LocalObjectReconcileStatus.Applied, first.Status);
+        var original = backend.Live.Keys.ToArray();
+        Assert.Equal(2, original.Length);
+        var dyed = await Apply(fence, reconciler, state with { Revision = new(2), Stain = 5 }, 3);
+        Assert.Equal(LocalObjectReconcileStatus.Applied, dyed.Status);
+        Assert.All(original, id => Assert.Contains(id, backend.Destroyed));
+        Assert.Equal(1, host.OwnedCount);
+        Assert.Equal(2, backend.Live.Count);
+        Assert.All(backend.Live.Values, model => Assert.Equal(Native, model.Stain));
+        Assert.True(host.ReleaseOwned(dyed.Handle!.Value).Succeeded);
+        Assert.Empty(backend.Live);
+        Assert.Equal(6, backend.Destroyed.Distinct().Count());
     }
 
     private static Task<LocalObjectReconcileResult> Apply(

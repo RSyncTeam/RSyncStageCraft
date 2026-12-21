@@ -115,9 +115,9 @@ internal sealed class PluginConnection
         scenes = new SceneChangeWatcher(OnSceneChanged);
         // Furniture, lights and protocol 6 base-game actors are drawn by the
         // local-object host below.
-        Resolver = new FurnitureSupportResolver(LoadCatalog(data, log), new DalamudFurnitureAssets(data));
+        Resolver = new FurnitureSupportResolver(LoadCatalog(data, log), new DalamudFurnitureAssets(data), FurnitureVisualBackend.Verified);
         Stains = LoadStains(data, log);
-        Furniture = new FurnitureLocalObjectHost(Resolver, new BgObjectFurnitureBackend(), Stains);
+        Furniture = new FurnitureLocalObjectHost(Resolver, new BgObjectFurnitureBackend(), Stains, new FurnitureVisualBackend());
         // Actors: base-game monsters and demihumans, resolved from the
         // player's own game data; BNpcBaseId is the only identity sent.
         var actorData = new DalamudActorData(data);
@@ -167,14 +167,13 @@ internal sealed class PluginConnection
                     // Scene objects and actors are drawn only where the place is fully known.
                     sceneKnown: scenes.Current is not null), token)
                 .WaitAsync(token),
-            log: log);
+            log: log, furnishings: Resolver);
         Editor = new FurnitureEditor((request, token) => Service.SubmitAsync(request, token));
         Gizmo = new FurnitureGizmoController(
             Objects,
             Editor,
             () => Service.SessionSerial,
-            objectId => Runtime.DesiredLocalObjects()
-                .FirstOrDefault(state => state.ObjectId == objectId),
+            Runtime.DesiredLocalObject,
             () => History.Generation);
         // A shown gizmo always offers the arrows and the facing ring together (a light still only moves).
         Gizmo.SetMode(Ui.GizmoModes.ComposedMode);
@@ -325,7 +324,7 @@ internal sealed class PluginConnection
 
     /// <summary>An object's current authoritative state on this client, of any kind, or null when it is gone.</summary>
     internal AuthoritativeObjectState? Current(RscObjectId objectId) =>
-        Runtime.DesiredLocalObjects().FirstOrDefault(state => state.ObjectId == objectId)
+        Runtime.DesiredLocalObject(objectId)
         // Shared humans are edited (and so have history) too.
         ?? (AuthoritativeObjectState?)Runtime.HumanActors.Read().Humans.FirstOrDefault(human => human.ObjectId == objectId)
         ;
@@ -460,6 +459,19 @@ internal sealed class PluginConnection
     /// writes a copy that contradicts it. Best effort: another process or an
     /// older build can still save its own whole configuration.
     /// </summary>
+    internal bool SaveBuildingPreferences()
+    {
+        try
+        {
+            SaveConfiguration();
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     private void SaveConfiguration()
     {
         lock (gate)
@@ -814,7 +826,7 @@ internal sealed class PluginConnection
         if (now < nextReportPrune)
             return;
         nextReportPrune = now + 1000;
-        if (Objects.Unsupported.Count == 0)
+        if (Objects.Unsupported.Count == 0 && Furniture.TerminalCount == 0)
             return;
         var wanted = Runtime.DesiredLocalObjects().Select(state => state.ObjectId).ToHashSet();
         Objects.RetainUnsupported(wanted.Contains);

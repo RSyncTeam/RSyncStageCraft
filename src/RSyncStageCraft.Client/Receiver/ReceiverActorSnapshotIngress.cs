@@ -50,6 +50,8 @@ public sealed class ReceiverActorSnapshotIngress
     private readonly IReceiverReadinessAdmissionFence? readinessAdmissionFence;
     private readonly HumanActorDesiredSet? humanActors;
     private readonly Queue<LocalObjectApplyToken> pending = new();
+    // Overflow belongs to this staged snapshot until watermark initialization.
+    private HashSet<RscObjectId>? overflow;
     private ReceiverSessionKey? stagedSession;
     private ServerSequence stagedWatermark;
 
@@ -295,13 +297,16 @@ public sealed class ReceiverActorSnapshotIngress
 
     public ReceiverActorSnapshotResult AdmitPass(
         ReceiverSessionKey receiverSession,
-        int maximumEntries)
+        int maximumEntries) => AdmitPass(receiverSession, maximumEntries, deferOverflow: false);
+
+    internal ReceiverActorSnapshotResult AdmitPass(
+        ReceiverSessionKey receiverSession, int maximumEntries, bool deferOverflow)
     {
         if (maximumEntries <= 0)
             throw new ArgumentOutOfRangeException(nameof(maximumEntries));
 
         return TryExecuteIfReady(
-            () => AdmitPassReady(receiverSession, maximumEntries),
+            () => AdmitPassReady(receiverSession, maximumEntries, deferOverflow),
             out var admitted)
             ? admitted
             : CurrentResult(ReceiverActorSnapshotStatus.InactiveSession);
@@ -309,7 +314,7 @@ public sealed class ReceiverActorSnapshotIngress
 
     private ReceiverActorSnapshotResult AdmitPassReady(
         ReceiverSessionKey receiverSession,
-        int maximumEntries)
+        int maximumEntries, bool deferOverflow)
     {
         lock (gate)
         {
@@ -342,6 +347,11 @@ public sealed class ReceiverActorSnapshotIngress
                 if (!admittedCurrent)
                 {
                     pending.Dequeue();
+                    if (deferOverflow)
+                    {
+                        (overflow ??= []).Add(admission.ObjectId);
+                        continue;
+                    }
                     pending.Enqueue(admission);
                     blocked = true;
                     continue;
@@ -397,7 +407,7 @@ public sealed class ReceiverActorSnapshotIngress
     private ReceiverActorSnapshotResult CompleteUnsafe(ReceiverSessionKey receiverSession)
     {
         var watermark = stagedWatermark;
-        if (!eventIngress.InitializeFromSnapshotWatermark(receiverSession, watermark))
+        if (!eventIngress.InitializeFromSnapshotWatermark(receiverSession, watermark, overflow))
         {
             ClearUnsafe(receiverSession);
             return ResultUnsafe(ReceiverActorSnapshotStatus.InactiveSession, watermark);
@@ -413,6 +423,7 @@ public sealed class ReceiverActorSnapshotIngress
             return false;
 
         pending.Clear();
+        overflow = null;
         stagedSession = null;
         stagedWatermark = default;
         return true;

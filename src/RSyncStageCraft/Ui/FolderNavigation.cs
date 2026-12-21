@@ -1,0 +1,150 @@
+using RSyncStageCraft.Core.Storage;
+
+namespace RSyncStageCraft.Ui;
+
+internal sealed partial class StorageFolderPicker
+{
+    internal bool LayoutMode { get; private set; }
+    internal bool Saving { get; private set; }
+    internal string? ChosenFile { get; private set; }
+    internal string WindowTitle => LayoutMode ? (Saving ? "Save scene layout" : "Open scene layout") +
+        "###rsc-layout-file" : Title + "###rsc-storage-folder";
+    internal IReadOnlyList<(string Label, string Target)> Shortcuts { get; private set; } = [];
+    internal string[] Files { get; private set; } = [];
+    internal Func<string, bool>? ProtectedPath;
+    internal bool Creating;
+    internal string Filter = "", Address = "", NewFolder = "", FileName = "";
+    private IReadOnlyList<(string Path, bool File)>? visible;
+    internal IReadOnlyList<(string Path, bool File)> Visible => visible ??= entries.Select(p => (Path: p, File: false))
+        .Concat(Files.Select(p => (Path: p, File: true)))
+        .Where(row => (Current == null ? row.Path : Path.GetFileName(row.Path)).Contains(Filter, StringComparison.OrdinalIgnoreCase)).ToArray();
+
+    internal void OpenLayout(bool save)
+    {
+        Open(null);
+        LayoutMode = true;
+        Saving = save;
+        FileName = save ? "Scene.json" : "";
+    }
+
+    internal void FilterChanged()
+    {
+        Selected = null;
+        visible = null;
+        if (LayoutMode && !Saving) FileName = "";
+    }
+
+    private void ChangePath(string? path)
+    {
+        Creating = false;
+        Address = path ?? "";
+        NewFolder = Filter = "";
+        Files = [];
+        FilterChanged();
+    }
+
+    internal static IEnumerable<string> Breadcrumbs(string path)
+    {
+        var chain = new Stack<string>();
+        for (string? current = path; !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
+            chain.Push(current);
+        return chain;
+    }
+
+    internal static bool Leaf(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name != name.Trim() || name.EndsWith('.') ||
+            name.Any(c => c < 32 || "<>:\"/\\|?*".Contains(c))) return false;
+        var stem = name.Split('.')[0].TrimEnd().ToUpperInvariant();
+        return stem is not ("CON" or "PRN" or "NUL" or "AUX" or "CONIN$" or "CONOUT$") &&
+            !(stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal) ||
+            stem.StartsWith("LPT", StringComparison.Ordinal)) && "0123456789¹²³".Contains(stem[3]));
+    }
+
+    internal bool CanCreate => Current != null && Address == Current;
+
+    private void MakeFolder()
+    {
+        if (!CanCreate)
+        {
+            ListError = "Open the typed path with Go before creating a folder.";
+            return;
+        }
+        if (Current == null || !Leaf(NewFolder) || source is not StorageFolderSource real)
+        {
+            ListError = "Enter a single valid folder name.";
+            return;
+        }
+        if (ProtectedPath == null || ProtectedPath(Path.Combine(Current, NewFolder)))
+        {
+            ListError = "Choose a location outside plugin settings and active storage.";
+            return;
+        }
+        try { Navigate(real.CreateChild(Current, NewFolder)); }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            ListError = "Cannot create this folder. Check the name and permissions.";
+        }
+    }
+
+    private void ChooseFile()
+    {
+        var name = FileName;
+        if (Saving && !Path.HasExtension(name)) name += ".json";
+        if (Current == null || !Leaf(name) || !name.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ||
+            name.Length <= 5 || (!Saving && !Files.Contains(Path.Combine(Current, name), StringComparer.OrdinalIgnoreCase)))
+        {
+            ListError = "Choose a JSON file in this folder.";
+            return;
+        }
+        var path = Path.Combine(Current, name);
+        if (ProtectedPath == null || ProtectedPath(path))
+        {
+            ListError = "Choose a location outside plugin settings and active storage.";
+            return;
+        }
+        EndOpen();
+        ChosenFile = path;
+    }
+}
+
+internal sealed partial class StorageFolderSource
+{
+    private static bool LocalFolder(string path) =>
+        Path.GetPathRoot(path) is { Length: 3 } root && char.IsAsciiLetter(root[0]) && root[1] == ':' &&
+        new DriveInfo(root).DriveType == DriveType.Fixed && !StorageFiles.LinkInPath(path) && Directory.Exists(path);
+
+    internal IReadOnlyList<(string, string)> Shortcuts()
+    {
+        var places = new List<(string, string)>();
+        try
+        {
+            foreach (var drive in Drives()) places.Add((drive, drive));
+            foreach (var special in new[] { Environment.SpecialFolder.UserProfile, Environment.SpecialFolder.DesktopDirectory,
+                Environment.SpecialFolder.MyDocuments, Environment.SpecialFolder.MyPictures })
+            {
+                var folder = Environment.GetFolderPath(special, Environment.SpecialFolderOption.DoNotVerify);
+                if (!string.IsNullOrEmpty(folder) && LocalFolder(folder))
+                    places.Add((special == Environment.SpecialFolder.UserProfile ? "Home" : Path.GetFileName(folder), folder));
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { /* Navigation is still available. */ }
+        return places;
+    }
+
+    internal string CreateChild(string parent, string name)
+    {
+        if (!StorageFolderPicker.Leaf(name) || !LocalFolder(parent)) throw new IOException();
+        var path = Path.Combine(parent, name);
+        if (Directory.Exists(path) || File.Exists(path)) throw new IOException();
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    internal string[] JsonFiles(string path, int maximum, out bool truncated)
+    {
+        var files = Directory.EnumerateFiles(path, "*.json", Listing).Take(maximum + 1).ToArray();
+        truncated = files.Length > maximum;
+        return files.Take(maximum).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+}

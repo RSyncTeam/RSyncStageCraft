@@ -61,14 +61,19 @@ public readonly record struct ClientControlReceiveLimits(
     TimeSpan PartialMessageTimeout,
     int MaximumDispatchAttempts)
 {
+    private const int InitialControlReads = 1024;
     public const int MaximumDispatchAttemptsHardLimit = 16;
     public static ClientControlReceiveLimits Default => new(
         ProtocolLimits.MaximumControlMessageBytes,
-        1024,
+        InitialControlReads + ProtocolLimits.MaximumControlMessageBytes / 1024,
         TimeSpan.FromSeconds(30),
         3);
     internal WebSocketControlReadLimits ReaderLimits => new(
-        MaximumMessageBytes, MaximumReceiveSegments, PartialMessageTimeout);
+        MaximumMessageBytes, MaximumReceiveSegments, PartialMessageTimeout)
+    {
+        // Preserve explicit fixed limits and the original default no-progress ceiling.
+        InitialReads = MaximumReceiveSegments <= 4096 ? MaximumReceiveSegments : InitialControlReads,
+    };
     public bool IsValid => ReaderLimits.IsValid &&
         MaximumDispatchAttempts > 0 &&
         MaximumDispatchAttempts <= MaximumDispatchAttemptsHardLimit;
@@ -782,6 +787,11 @@ public sealed class ClientAuthenticationCoordinator
                 return new(ClientControlRequestRegistrationStatus.InactiveConnection);
             var kind = messageType switch
             {
+                ObjectProtocolMessageType.PreviewClear => ClientControlRequestKind.PreviewClear,
+                ObjectProtocolMessageType.CommitClear => ClientControlRequestKind.CommitClear,
+                ObjectProtocolMessageType.GetRestoreStatus => ClientControlRequestKind.GetRestoreStatus,
+                ObjectProtocolMessageType.CommitRestore => ClientControlRequestKind.CommitRestore,
+                ObjectProtocolMessageType.ImportLayout => ClientControlRequestKind.ImportLayout,
                 ObjectProtocolMessageType.CreateObject => ClientControlRequestKind.CreateObject,
                 ObjectProtocolMessageType.UpdateObject => ClientControlRequestKind.UpdateObject,
                 ObjectProtocolMessageType.DeleteObject => ClientControlRequestKind.DeleteObject,
@@ -809,7 +819,13 @@ public sealed class ClientAuthenticationCoordinator
             ClientObjectEventRequestMetadata? events = payload is ObjectEventBatchRequest batch
                 ? new(batch.After, batch.MaximumEvents) : null;
             return selected.Requests.Register(requestId, kind.Value, scene, events,
-                ClientObjectMutationRequestMetadata.FromRequest(payload));
+                ClientObjectMutationRequestMetadata.FromRequest(payload), payload switch
+                {
+                    CommitClearRequest clear => clear.Operation,
+                    CommitRestoreRequest restore => restore.Operation,
+                    ImportLayoutRequest layout => layout.Operation,
+                    _ => null,
+                });
         }
     }
 
@@ -881,6 +897,26 @@ public sealed class ClientAuthenticationCoordinator
         messageId = default;
         switch (payload)
         {
+            case PreviewClearRequest request:
+                messageType = ObjectProtocolMessageType.PreviewClear;
+                messageId = request.RequestId;
+                break;
+            case CommitClearRequest request:
+                messageType = ObjectProtocolMessageType.CommitClear;
+                messageId = request.RequestId;
+                break;
+            case GetRestoreStatusRequest request:
+                messageType = ObjectProtocolMessageType.GetRestoreStatus;
+                messageId = request.RequestId;
+                break;
+            case CommitRestoreRequest request:
+                messageType = ObjectProtocolMessageType.CommitRestore;
+                messageId = request.RequestId;
+                break;
+            case ImportLayoutRequest request:
+                messageType = ObjectProtocolMessageType.ImportLayout;
+                messageId = request.RequestId;
+                break;
             case CreateObjectRequest request:
                 messageType = ObjectProtocolMessageType.CreateObject;
                 messageId = request.ClientRequestId;
@@ -994,7 +1030,8 @@ public sealed class ClientAuthenticationCoordinator
                 throw new ControlReceiveFailureException();
             }
 
-            var dispatched = control.Receive(binding, payload.Value);
+            var dispatched = control.Receive(binding, payload.Value, null,
+                (header, sequence) => selected.Requests?.CanObserveTransaction(binding, header, sequence) == true);
             var response = RouteCorrelated(selected.Connection, binding, ref dispatched);
             if (dispatched.Accepted)
             {

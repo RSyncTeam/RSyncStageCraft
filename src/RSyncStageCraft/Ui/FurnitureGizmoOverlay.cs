@@ -33,6 +33,11 @@ internal sealed unsafe class FurnitureGizmoOverlay
     private readonly Func<bool> claimedPress;
     private readonly IGizmoNative native;
     private bool dragging;
+    private Vector3 dragStart;
+    private Quaternion dragFacing;
+    private Matrix4x4? rawDrag;
+    private bool allowBypass;
+    internal Func<bool>? BuildingFocused { get; init; }
 
     /// <param name="windowOpen">Whether the gizmo is shown (Object controls open on the selection).</param>
     /// <param name="claimedPress">Whether this frame's left press is claimed by RSC's windows (the plugin's pre-pass).</param>
@@ -72,9 +77,7 @@ internal sealed unsafe class FurnitureGizmoOverlay
             StopDragging();
             return;
         }
-        var state = connection.Runtime.DesiredLocalObjects()
-            .FirstOrDefault(candidate => candidate.ObjectId == selected &&
-                candidate is FurnitureState or LightState or ActorState);
+        var state = connection.Runtime.DesiredLocalObject(selected);
         if (state is null || (view.Phase == FurnitureGizmoPhase.Idle && !connection.Objects.IsDrawn(selected)))
         {
             StopDragging();
@@ -115,7 +118,8 @@ internal sealed unsafe class FurnitureGizmoOverlay
                 ActorState actor => ActorLocalObjectHost.RotationOf(actor),
                 _ => FurnitureLocalObjectHost.ToQuaternion(((FurnitureState)state).Rotation),
             };
-        var matrix = GizmoCameraMath.Compose(position, rotation);
+        var matrix = dragging && state is not ActorState && rawDrag is { } raw
+            ? raw : GizmoCameraMath.Compose(position, rotation);
 
         using (ImRaii.PushStyle(ImGuiStyleVar.WindowPadding, Vector2.Zero))
         {
@@ -143,11 +147,25 @@ internal sealed unsafe class FurnitureGizmoOverlay
 
                 if ((changed || inUse) && !dragging && view.Phase == FurnitureGizmoPhase.Idle)
                 {
+                    allowBypass = BuildingFocused?.Invoke() == true;
+                    dragStart = position;
+                    dragFacing = rotation;
+                    rawDrag = null;
                     dragging = true;
                     gizmo.BeginDrag(state);
                 }
                 if (changed && dragging && GizmoCameraMath.TryDecompose(matrix, out var newPosition, out var newRotation))
+                {
+                    if (state is FurnitureState or LightState)
+                    {
+                        rawDrag = matrix;
+                        var prefs = connection.Configuration.Building;
+                        (newPosition, newRotation) = prefs.Snap(dragStart, dragFacing, newPosition, newRotation,
+                            allowBypass && prefs.Shortcuts && ImGui.GetIO().KeyShift && !ImGui.GetIO().WantTextInput &&
+                            !ImGui.IsPopupOpen("", ImGuiPopupFlags.AnyPopup));
+                    }
                     gizmo.Drag(newPosition, newRotation);
+                }
                 if (dragging && !inUse)
                     StopDragging();
             }

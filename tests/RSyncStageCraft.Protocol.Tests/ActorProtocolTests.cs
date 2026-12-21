@@ -14,14 +14,15 @@ public sealed class ActorProtocolTests
     private static readonly RscUserId Owner = new("owner");
 
     [Fact]
-    public void Protocol8IsCurrentAndProtocols5To7AreRefused()
+    public void Protocol9IsCurrentAndProtocols5To8AreRefused()
     {
-        Assert.Equal(8, ProtocolConstants.CurrentVersion);
+        Assert.Equal(9, ProtocolConstants.CurrentVersion);
         var codec = new ObjectControlMessageCodec();
         var envelope = new SessionMessageEnvelope(5, ObjectProtocolMessageType.CreateObject, Guid.NewGuid(), 1, 1, 1);
         Assert.False(codec.TryEncode(envelope, Create(), out _, out _));
         Assert.False(codec.TryEncode(envelope with { ProtocolVersion = 6 }, Create(), out _, out _));
         Assert.False(codec.TryEncode(envelope with { ProtocolVersion = 7 }, Create(), out _, out _));
+        Assert.False(codec.TryEncode(envelope with { ProtocolVersion = 8 }, Create(), out _, out _));
     }
 
     [Fact]

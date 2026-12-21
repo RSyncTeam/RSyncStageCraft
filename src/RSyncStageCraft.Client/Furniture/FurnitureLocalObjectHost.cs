@@ -4,6 +4,9 @@ using RSyncStageCraft.Core.Receiver.Ports;
 
 namespace RSyncStageCraft.Core.Furniture;
 
+// Only the synthetic regression renderer exercises deferred group plans.
+internal interface IFurniturePlanSimulator : IFurnitureSceneBackend { }
+
 /// <summary>
 /// Client-only scene objects the host draws furniture with. Every call is made
 /// on the game thread. An instance is an opaque, nonzero handle the backend
@@ -18,11 +21,11 @@ public interface IFurnitureSceneBackend
     bool IsLoaded(nint instance);
 
     /// <summary>
-    /// Places the instance. Scale is always one: furniture has no scale.
+    /// Places the instance. Scale comes only from the model layout.
     /// <paramref name="loaded"/> says whether the model has loaded, so the
     /// backend may finalize the transform. This never makes it visible.
     /// </summary>
-    void SetTransform(nint instance, Vector3 position, Quaternion rotation, bool loaded);
+    void SetTransform(nint instance, Vector3 position, Quaternion rotation, Vector3 scale, bool loaded);
 
     /// <summary>
     /// Makes a loaded, fully applied instance visible. The host calls it once,
@@ -66,19 +69,18 @@ public enum LocalObjectReportKind
 }
 
 /// <summary>
-/// Furniture host for the local-object port: one client-only model per
+/// Furniture host for the local-object port: one group of local models per
 /// supported item, owned through an exact receipt. Creating the object is not
 /// success on its own: a spawn returns <see cref="ApplyPortStatus.AwaitingPayload"/>
-/// until the model has loaded and its transform is applied, and the
+/// until every model has loaded and its transform is applied, and the
 /// reconciler then polls <see cref="ApplyOwned"/> within a bounded time.
-/// Releasing frees exactly the receipt's instance and is idempotent. A
+/// Releasing frees exactly the receipt's models and is idempotent. A
 /// backend fault while applying to an owned instance propagates, so the
 /// reconciler releases that exact receipt before any retry.
-/// Unsupported items (multipart, unknown, ...) are never spawned; they are
-/// reported in <see cref="Unsupported"/>. Lights are not drawn here.
+/// Unsupported items (mixed effects, unknown, ...) are never spawned; they are
+/// reported in <see cref="Unsupported"/>. Shared point lights have their own host.
 /// <para>
-/// Stains: stain 0 (Default) is the plain undyed model, with no stain
-/// lookup or call. Any other stain must be in this client's housing palette
+/// Stains: stain 0 (Default) uses the layout's default colour if known. Any other stain must be in this client's housing palette
 /// and the item must be dyeable; otherwise the object is not drawn at all
 /// (never drawn undyed, which would differ from the shared appearance) and is
 /// reported. A dyed object counts as applied only once its stain is set,
@@ -87,7 +89,7 @@ public enum LocalObjectReportKind
 /// </para>
 /// </summary>
 public sealed class FurnitureLocalObjectHost :
-    ILocalObjectRuntimePort,
+    ILocalObjectRuntimePort, IFurnitureLoadFailureSink,
     ILocalObjectRuntimeOwnershipDiagnostics,
     ILocalObjectPreviewHost
 {
@@ -95,10 +97,58 @@ public sealed class FurnitureLocalObjectHost :
 
     private readonly FurnitureSupportResolver resolver;
     private readonly IFurnitureSceneBackend backend;
+    private readonly IFurnitureVisualBackend? visuals;
+    internal const int MaximumLiveAttachments = 64;
+    private int reserved;
+    private int quarantined;
+    internal int QuarantinedAttachments { get { lock (gate) return quarantined; } }
+
+    internal FurnitureLocalObjectHost(FurnitureSupportResolver resolver, IFurnitureSceneBackend backend,
+        FurnitureStainPalette stains, IFurnitureVisualBackend visuals) : this(resolver, backend, stains)
+        => this.visuals = visuals;
     private readonly FurnitureStainPalette stains;
     private readonly object gate = new();
     private readonly Dictionary<Guid, Owned> owned = new();
     private readonly List<FurnitureUnsupportedReport> unsupported = new();
+    // Detailed notices have a smaller budget than scene membership. Keep terminal
+    // IDs independently so eviction of a notice cannot restart the loading indicator.
+    private readonly Dictionary<RscObjectId, LocalObjectReportKind> terminal = new();
+
+    internal int TerminalCount { get { lock (gate) return terminal.Count; } }
+    internal bool HasFailure { get { lock (gate) return terminal.ContainsValue(LocalObjectReportKind.Failed); } }
+
+    internal FurnitureUnsupportedReport? ReportFor(FurnitureState item)
+    {
+        lock (gate)
+        {
+            if (unsupported.Find(r => r.ObjectId == item.ObjectId) is { } report) return report;
+            if (!terminal.TryGetValue(item.ObjectId, out var kind)) return null;
+            return new(item.ObjectId, item.FurnitureIdentity, null, "This furnishing could not be drawn locally.", 1, kind);
+        }
+    }
+
+    internal RscObjectId[] TerminalIds { get { lock (gate) return terminal.Keys.ToArray(); } }
+
+    void IFurnitureLoadFailureSink.FailedToLoad(FurnitureState item)
+    {
+        lock (gate)
+        {
+            if (closed || FindDrawnUnsafe(item.ObjectId) != null) return;
+            Report(item.ObjectId, item.FurnitureIdentity, null,
+                "This furnishing could not finish loading. It remains in the shared scene.", LocalObjectReportKind.Failed);
+        }
+    }
+
+    void IFurnitureLoadFailureSink.ForgetReport(RscObjectId id)
+    {
+        lock (gate) ClearReport(id);
+    }
+
+    private void ClearReport(RscObjectId id)
+    {
+        terminal.Remove(id);
+        unsupported.RemoveAll(report => report.ObjectId == id);
+    }
     private bool closed;
     // At most one local preview (gizmo drag) at a time; see the Preview region.
     private Preview? preview;
@@ -159,7 +209,8 @@ public sealed class FurnitureLocalObjectHost :
         }
 
         var support = resolver.Resolve(furniture.FurnitureIdentity);
-        if (!support.IsSupported)
+        if (!support.IsSupported && !(backend is IFurniturePlanSimulator &&
+            support is { Status: FurnitureSupportStatus.Multipart, Parts.Count: > 1 }))
         {
             Report(furniture.ObjectId, furniture.FurnitureIdentity, support.Row?.Name, support.Describe());
             return new(
@@ -194,19 +245,61 @@ public sealed class FurnitureLocalObjectHost :
             }
         }
 
-        var instance = backend.Create(support.ModelPath!);
-        if (instance == 0)
-        {
-            // Nothing was created, so nothing is owned.
-            return new(ApplyPortStatus.TransientFailure, Error: "The model could not be created.");
-        }
-
         var handle = new LocalObjectInstanceHandle(
             Guid.NewGuid(),
             request.Token.ObjectId,
             RscObjectKind.Furniture,
             request.SpawnGeneration);
-        var created = new Owned(handle, instance, stainColor);
+        // Prepare the receipt and all slots before allocating any native objects.
+        lock (gate) ClearReport(furniture.ObjectId);
+        var created = new Owned(handle, support.Parts, stainColor, support.Attachments);
+        if (created.Visuals.Length != 0)
+        {
+            if (visuals == null)
+                return new(ApplyPortStatus.PermanentFailure, Error: "Embedded rendering unavailable.");
+            lock (gate)
+            {
+                if (reserved + created.Visuals.Length > MaximumLiveAttachments)
+                {
+                    VisualFailure(furniture, "Local visual limit reached. Retry after freeing space.");
+                    return new(ApplyPortStatus.TransientFailure, Error: "Local furnishing effect and light budget reached.");
+                }
+                reserved += created.Visuals.Length;
+            }
+        }
+        try
+        {
+            foreach (var child in created.Visuals)
+            {
+                // A throw can leave an allocation without a safe handle. Zero is a clean refusal.
+                child.Uncertain = true;
+                child.Instance = visuals!.Create(child.Plan.Visual);
+                child.Uncertain = false;
+                if (child.Instance == 0)
+                {
+                    DestroyExact(created);
+                    VisualFailure(furniture, "Could not create all embedded visuals.");
+                    return new(ApplyPortStatus.TransientFailure, Error: "Embedded visual unavailable.");
+                }
+            }
+            foreach (var part in created.Parts)
+            {
+                part.Instance = backend.Create(part.Model.Path);
+                if (part.Instance == 0)
+                {
+                    DestroyExact(created);
+                    if (created.Visuals.Length > 0) VisualFailure(furniture, "Could not create all models.");
+                    return new(ApplyPortStatus.TransientFailure, Error: "The model could not be created.");
+                }
+            }
+        }
+        catch (Exception)
+        {
+            DestroyExact(created);
+            if (created.Visuals.Length > 0) VisualFailure(furniture, "Could not allocate all furnishing components.");
+            throw;
+        }
+
         lock (gate)
         {
             if (closed)
@@ -271,7 +364,7 @@ public sealed class FurnitureLocalObjectHost :
 
         return DestroyExact(entry)
             ? new(ApplyPortStatus.Succeeded)
-            : new(ApplyPortStatus.Succeeded, "The model was released, but freeing it reported an error.");
+            : new(ApplyPortStatus.Succeeded, "Ownership retired. Component cleanup could not be confirmed.");
     }
 
     /// <summary>
@@ -321,7 +414,10 @@ public sealed class FurnitureLocalObjectHost :
     public void ClearUnsupported()
     {
         lock (gate)
+        {
             unsupported.Clear();
+            terminal.Clear();
+        }
     }
 
     /// <summary>
@@ -333,54 +429,150 @@ public sealed class FurnitureLocalObjectHost :
     {
         ArgumentNullException.ThrowIfNull(isWanted);
         lock (gate)
-            return unsupported.RemoveAll(report => !isWanted(report.ObjectId));
+        {
+            foreach (var id in terminal.Keys)
+                if (!isWanted(id)) terminal.Remove(id);
+            var removed = unsupported.RemoveAll(report => !isWanted(report.ObjectId));
+            foreach (var report in unsupported)
+                if (terminal.Count < ProtocolLimits.MaximumObjectsPerSnapshot) terminal.TryAdd(report.ObjectId, report.Kind);
+            return removed;
+        }
     }
 
     private bool Place(Owned entry, FurnitureState furniture)
     {
-        var loaded = backend.IsLoaded(entry.Instance);
-        backend.SetTransform(entry.Instance, ToVector(furniture.Position), ToQuaternion(furniture.Rotation), loaded);
-        if (!loaded)
-            return false;
-        // Only once the model has loaded; the stain buffer may still be
-        // missing, in which case this is retried on the next poll. Until the
-        // stain is set the instance stays hidden: a dyed item is never seen
-        // undyed.
-        if (entry.StainColor is { } color && !entry.StainApplied)
-            entry.StainApplied = backend.TrySetStain(entry.Instance, color);
-        if (entry.StainColor is not null && !entry.StainApplied)
+        try { return PlaceComponents(entry, furniture); }
+        catch (Exception) when (entry.Visuals.Length > 0)
+        {
+            VisualFailure(furniture, "Could not apply the complete furnishing.");
+            throw;
+        }
+    }
+
+    private bool PlaceComponents(Owned entry, FurnitureState furniture)
+    {
+        var position = ToVector(furniture.Position);
+        var rotation = ToQuaternion(furniture.Rotation);
+        var ready = true;
+        foreach (var part in entry.Parts)
+        {
+            var loaded = backend.IsLoaded(part.Instance);
+            // Do not notify the scene while loading or repeatedly dirty a hidden model
+            // while waiting for its stain buffer. A changed pose still wins on the next poll.
+            if (!loaded)
+            {
+                part.PendingPose = null;
+                ready = false;
+                continue;
+            }
+            if (entry.Shown || part.PendingPose != (position, rotation))
+            {
+                WriteTransform(part, position, rotation, loaded: true);
+                part.PendingPose = (position, rotation);
+            }
+            if (loaded && entry.StainColor is { } color && !part.StainApplied)
+                part.StainApplied = backend.TrySetStain(part.Instance, color);
+            ready &= loaded && (entry.StainColor is null || part.StainApplied);
+        }
+
+        foreach (var child in entry.Visuals)
+            ready &= ApplyVisual(child, position, rotation);
+        if (!ready && entry.Visuals.Length != 0 && Environment.TickCount64 - entry.Started >= 5000)
+            throw new TimeoutException("Embedded visual readiness timed out.");
+        if (!ready && entry.Shown)
+            throw new InvalidOperationException("A visible furnishing lost a required component.");
+
+        // Do not reveal an incomplete or partially dyed group.
+        if (!ready)
             return false;
         if (!entry.Shown)
         {
-            backend.Show(entry.Instance);
+            foreach (var child in entry.Visuals)
+                visuals!.Show(child.Instance, child.Plan.Visual);
+            foreach (var part in entry.Parts)
+                backend.Show(part.Instance);
             entry.Shown = true;
         }
         lock (gate)
         {
             entry.Applied = furniture;
             // Drawn now: an earlier report for this exact object is resolved.
-            unsupported.RemoveAll(report => report.ObjectId == furniture.ObjectId);
+            ClearReport(furniture.ObjectId);
         }
         return true;
     }
 
-    private bool DestroyExact(Owned entry)
+    // Every update and preview starts from the original local pose, never the previous frame.
+    private void WriteTransform(Part part, Vector3 position, Quaternion rotation, bool loaded)
     {
-        try
-        {
-            backend.Destroy(entry.Instance);
-            return true;
-        }
-        catch (Exception)
-        {
-            return false;
-        }
+        var model = part.Model;
+        var world = position + Vector3.Transform(model.Offset, rotation);
+        if (!float.IsFinite(world.X) || !float.IsFinite(world.Y) || !float.IsFinite(world.Z))
+            throw new ArgumentOutOfRangeException(nameof(position));
+        backend.SetTransform(part.Instance, world, Quaternion.Normalize(rotation * model.Rotation), model.Scale, loaded);
     }
 
-    private void Report(RscObjectId objectId, string identity, string? name, string reason)
+    private bool ApplyVisual(Child child, Vector3 position, Quaternion rotation)
+    {
+        var plan = child.Plan;
+        var point = position + Vector3.Transform(plan.Offset, rotation);
+        if (!FurnitureTransforms.IsValidPosition(point))
+            throw new ArgumentOutOfRangeException(nameof(position));
+        return visuals!.Apply(child.Instance, plan.Visual, point,
+            Quaternion.Normalize(rotation * plan.Rotation), plan.Scale);
+    }
+
+    private bool DestroyExact(Owned entry)
     {
         lock (gate)
         {
+            if (entry.Retired) return false;
+            entry.Retired = true;
+        }
+        var uncertain = 0;
+        foreach (var child in entry.Visuals)
+        {
+            if (child.Uncertain) { uncertain++; continue; }
+            if (child.Instance == 0) continue;
+            var instance = child.Instance;
+            child.Instance = 0;
+            try { visuals!.Destroy(instance, child.Plan.Visual); }
+            catch (Exception) { uncertain++; }
+        }
+        // Retain only a count for the host lifetime. Never retry a possibly freed pointer.
+        lock (gate)
+        {
+            quarantined += uncertain;
+            reserved -= entry.Visuals.Length - uncertain;
+        }
+        var success = uncertain == 0;
+        foreach (var part in entry.Parts)
+        {
+            if (part.Instance == 0)
+                continue;
+            try
+            {
+                backend.Destroy(part.Instance);
+            }
+            catch (Exception)
+            {
+                // Never let one failed destructor strand the remaining models.
+                success = false;
+            }
+        }
+        return success;
+    }
+
+    private void VisualFailure(FurnitureState item, string reason) =>
+        Report(item.ObjectId, item.FurnitureIdentity, null, reason, LocalObjectReportKind.Failed);
+
+    private void Report(RscObjectId objectId, string identity, string? name, string reason,
+        LocalObjectReportKind kind = LocalObjectReportKind.NotSupported)
+    {
+        lock (gate)
+        {
+            if (terminal.Count < ProtocolLimits.MaximumObjectsPerSnapshot || terminal.ContainsKey(objectId))
+                terminal[objectId] = kind;
             var index = unsupported.FindIndex(report => report.ObjectId == objectId);
             var count = 1;
             if (index >= 0)
@@ -392,7 +584,7 @@ public sealed class FurnitureLocalObjectHost :
             {
                 unsupported.RemoveAt(0);
             }
-            unsupported.Add(new FurnitureUnsupportedReport(objectId, identity, name, reason, count));
+            unsupported.Add(new FurnitureUnsupportedReport(objectId, identity, name, reason, count, kind));
         }
     }
 
@@ -407,13 +599,31 @@ public sealed class FurnitureLocalObjectHost :
             : Quaternion.Identity;
     }
 
-    private sealed class Owned(LocalObjectInstanceHandle handle, nint instance, FurnitureStainColor? stainColor = null)
+    private sealed class Part(FurnitureModelPart model)
     {
+        internal FurnitureModelPart Model { get; } = model;
+        internal nint Instance { get; set; }
+        internal (Vector3, Quaternion)? PendingPose { get; set; }
+        internal bool StainApplied { get; set; }
+    }
+
+    private sealed class Child(Attachment plan)
+    {
+        internal Attachment Plan { get; } = plan;
+        internal bool Uncertain { get; set; }
+        internal nint Instance { get; set; }
+    }
+
+    private sealed class Owned(LocalObjectInstanceHandle handle, IReadOnlyList<FurnitureModelPart> models,
+        FurnitureStainColor? stainColor, IReadOnlyList<Attachment> attachments)
+    {
+        internal bool Retired { get; set; }
+        internal long Started { get; } = Environment.TickCount64;
+        internal Child[] Visuals { get; } = attachments.Select(a => new Child(a)).ToArray();
         internal LocalObjectInstanceHandle Handle { get; } = handle;
-        internal nint Instance { get; } = instance;
+        internal Part[] Parts { get; } = models.Select(model => new Part(model)).ToArray();
         /// <summary>The stain colour this instance was spawned for (null = Default, undyed).</summary>
         internal FurnitureStainColor? StainColor { get; } = stainColor;
-        internal bool StainApplied { get; set; }
         /// <summary>Made visible (only after it was fully applied).</summary>
         internal bool Shown { get; set; }
         /// <summary>The last authoritative state fully applied (loaded and placed).</summary>
@@ -582,7 +792,7 @@ public sealed class FurnitureLocalObjectHost :
     }
 
     /// <summary>
-    /// One native transform write. A fault leaves the instance in an unknown
+    /// One group transform update. A fault leaves the instance in an unknown
     /// state, so it is retired at once: fenced out of this host (no further
     /// write can reach it), its preview ended, and freed best-effort. The
     /// caller then raises <see cref="InstanceRetired"/> outside the lock.
@@ -591,7 +801,15 @@ public sealed class FurnitureLocalObjectHost :
     {
         try
         {
-            backend.SetTransform(entry.Instance, position, rotation, loaded: true);
+            foreach (var part in entry.Parts)
+            {
+                if (!backend.IsLoaded(part.Instance))
+                    throw new InvalidOperationException("The preview model lost readiness.");
+                WriteTransform(part, position, rotation, loaded: true);
+            }
+            foreach (var child in entry.Visuals)
+                if (!ApplyVisual(child, position, rotation))
+                    throw new InvalidOperationException("An embedded visual lost readiness.");
             return true;
         }
         catch (Exception)

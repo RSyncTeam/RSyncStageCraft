@@ -22,6 +22,26 @@ public sealed class FurnitureEditor
         this.submit = submit;
     }
 
+    public Task<ServerCommandResult> DuplicateAsync(SceneLocation? here, AuthoritativeObjectState source,
+        CancellationToken cancellationToken = default)
+    {
+        if (here is not { IsValid: true } place || source.Location != place ||
+            LocationScenes.SceneFor(place) is not { } scene || source.SceneId != scene || !source.IsValid)
+            return Task.FromResult(new ServerCommandResult(ServerCommandStatus.Invalid));
+
+        ObjectCreatePayload? payload = source switch
+        {
+            FurnitureState f => new FurnitureCreatePayload(scene, f.FurnitureIdentity, f.Position, f.Rotation, place)
+                { Stain = f.Stain },
+            LightState l => new LightCreatePayload(scene, l.LightIdentity, l.Position, l.Scale, place)
+                { Color = l.Color, Intensity = l.Intensity, Range = l.Range },
+            _ => null,
+        };
+        if (payload is not { IsValid: true })
+            return Task.FromResult(new ServerCommandResult(ServerCommandStatus.Invalid));
+        return submit(new CreateObjectRequest(Guid.NewGuid(), payload), cancellationToken);
+    }
+
     public Task<ServerCommandResult> PlaceAsync(
         SceneLocation? here,
         string identity,

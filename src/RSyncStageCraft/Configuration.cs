@@ -11,6 +11,8 @@ namespace RSyncStageCraft;
 [Serializable]
 public sealed class Configuration : IPluginConfiguration
 {
+    public Core.Furniture.BuildingPreferences Building { get; set; } = new();
+
     public int Version { get; set; } = 1;
     public int ProtocolVersion { get; set; } = ProtocolConstants.CurrentVersion;
 

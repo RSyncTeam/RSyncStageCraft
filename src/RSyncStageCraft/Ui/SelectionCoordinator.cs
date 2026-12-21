@@ -149,7 +149,6 @@ internal sealed class ConnectionSelectionTargets : ISelectionTargets
             return false;
         return human
             ? HumanActorsHere.In(connection.Runtime.HumanActors.Read(), place).Any(state => state.ObjectId == objectId)
-            : connection.Runtime.DesiredLocalObjects().Any(state =>
-                state is FurnitureState or LightState or ActorState && state.ObjectId == objectId && state.Location == place);
+            : connection.Runtime.DesiredLocalObject(objectId)?.Location == place;
     }
 }

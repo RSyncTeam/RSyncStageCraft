@@ -44,6 +44,27 @@ public sealed class LocalObjectApplyCoordinator
         this.maximumTrackedObjects = maximumTrackedObjects;
     }
 
+    internal bool CancelQueuedIfInactive(ReceiverSessionKey session, RscObjectId id)
+    {
+        var key = new WorkKey(session, id);
+        lock (gate)
+        {
+            if (active.ContainsKey(key)) return false;
+            if (queued.Remove(key, out var node))
+            {
+                queue.Remove(node);
+                RemoveSessionWorkUnsafe(key);
+            }
+            return true;
+        }
+    }
+
+    internal bool Tracks(ReceiverSessionKey session, RscObjectId id)
+    {
+        lock (gate)
+            return queued.ContainsKey(new(session, id)) || active.ContainsKey(new(session, id));
+    }
+
     public int TrackedCount
     {
         get

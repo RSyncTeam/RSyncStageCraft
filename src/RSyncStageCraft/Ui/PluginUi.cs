@@ -17,6 +17,8 @@ internal sealed class PluginUi : IDisposable
 {
     private readonly IDalamudPluginInterface pluginInterface;
     private readonly IUiBuilder uiBuilder;
+    private readonly MainWindowCommand mainCommand;
+    private readonly SceneToolsPanel sceneTools;
     private readonly WindowSystem windows = new("RSyncStageCraft");
     private readonly PluginMainWindow mainWindow;
     private readonly MainWindowNavigation navigation;
@@ -46,6 +48,7 @@ internal sealed class PluginUi : IDisposable
         RuntimeObservationTrace observations,
         PluginConnection connection,
         ITextureProvider textures,
+        ICommandManager commands,
         Func<ClientPlace?> location,
         Func<PlayerPose?> pose,
         Action<string>? log = null)
@@ -70,6 +73,18 @@ internal sealed class PluginUi : IDisposable
         // Every select goes through the coordinator, which routes by kind and clears the other gizmo.
         selection = new SelectionCoordinator(new ConnectionSelectionTargets(connection, location));
         navigation = new MainWindowNavigation(selection.Select);
+        bool ProtectedPath(string path)
+        {
+            var storage = connection.Storage;
+            var plan = storage.Startup.Plan;
+            return Overlaps(storage.Layout.ConfigDirectory) || Overlaps(storage.ActiveRoot) ||
+                Overlaps(storage.Startup.ActiveRoot) || Overlaps(storage.Pending.Root) ||
+                Overlaps(plan?.SourceRoot) || Overlaps(plan?.DestinationRoot);
+
+            bool Overlaps(string? root) => root != null && Core.Storage.StorageDestination.Overlaps(path, root);
+        }
+        folderPicker.ProtectedPath = ProtectedPath;
+        sceneTools = new(connection, location, pose, selection, ProtectedPath);
         // Object controls draws the furniture and actor tabs' editors; the tabs and Scene here draw their lists.
         furnitureWindow = new FurnitureWindow(connection, new FurnitureIcons(textures), location, pose, selection);
         actorWindow = new ActorWindow(connection, location, pose, selection, navigation);
@@ -78,7 +93,7 @@ internal sealed class PluginUi : IDisposable
             connection,
             location,
             navigation,
-            new SceneHereTab(connection, location, navigation, selection, pose),
+            sceneTools, new SceneHereTab(connection, location, navigation, selection, pose),
             new ObjectRowMenu(connection, location, pose, selection, actorWindow, furnitureWindow),
             furnitureWindow,
             actorWindow,
@@ -89,7 +104,10 @@ internal sealed class PluginUi : IDisposable
         // Written only on a selection change (a per-frame write would undo Dalamud's Esc close).
         selection.Attach(open => objectControls.IsOpen = open, objectControls.BringToFront);
         // The gizmos follow Object controls, not the main window; the input claim is fixed before they draw.
-        gizmoOverlay = new FurnitureGizmoOverlay(connection, () => objectControls.GizmoShown, () => pressClaimed);
+        gizmoOverlay = new FurnitureGizmoOverlay(connection, () => objectControls.GizmoShown, () => pressClaimed)
+        {
+            BuildingFocused = () => furnitureWindow.BuildingFocused,
+        };
         humanGizmoOverlay = new HumanGizmoOverlay(connection, () => objectControls.GizmoShown, () => pressClaimed);
         loadingIndicator = new FurnitureLoadingIndicator(connection, location);
         dependencyChanges = new DependencyChangeRefreshGate(observations);
@@ -97,6 +115,7 @@ internal sealed class PluginUi : IDisposable
         // After the main window, so a tab's "Editing in Object controls" decision is made first in each frame.
         windows.AddWindow(objectControls);
 
+        mainCommand = new MainWindowCommand(commands.AddHandler, commands.RemoveHandler, log);
         try
         {
             uiBuilder.Draw += Draw;
@@ -106,6 +125,7 @@ internal sealed class PluginUi : IDisposable
         }
         catch
         {
+            mainCommand.Dispose();
             pluginInterface.ActivePluginsChanged -= OnActivePluginsChanged;
             uiBuilder.OpenConfigUi -= OpenConfig;
             uiBuilder.OpenMainUi -= OpenMain;
@@ -120,6 +140,7 @@ internal sealed class PluginUi : IDisposable
         if (Interlocked.Exchange(ref disposed, 1) != 0)
             return;
 
+        mainCommand.Dispose();
         // Close UI admission before the observational dependency adapters are
         // disposed. No later draw can probe a registry whose lifetime ended.
         pluginInterface.ActivePluginsChanged -= OnActivePluginsChanged;
@@ -128,7 +149,9 @@ internal sealed class PluginUi : IDisposable
         uiBuilder.Draw -= Draw;
         windows.RemoveAllWindows();
         // An open folder picker is closed and its result dropped; it never opens again.
+        furnitureWindow.StopCatalogue();
         folderPicker.Dispose();
+        sceneTools.Close();
         // An unfinished field edit is dropped, never committed, on unload.
         furnitureWindow.DiscardEdits();
         actorWindow.DiscardEdits();
@@ -140,7 +163,10 @@ internal sealed class PluginUi : IDisposable
         if (Volatile.Read(ref disposed) != 0)
             return;
 
-        if (dependencyChanges.TryConsume())
+        var refresh = dependencyChanges.TryConsume();
+        if (mainCommand.TryConsume())
+            OpenMain();
+        else if (refresh)
             mainWindow.Refresh();
         // The windows' rectangles and handles from the last frame are kept for this frame's claim and placement.
         windowTracker.BeginFrame();
@@ -199,6 +225,7 @@ internal sealed class PluginUi : IDisposable
         // 8. The folder picker last, at the top level (outside every ImGui scope). It reads folders only
         // before its window begins or after it ends, closes itself (dropping a result not taken) when Settings, Storage was
         // not drawn this frame, and closes every scope it opens whatever happens inside (StorageFolderPicker).
+        sceneTools.EndFrame();
         folderPicker.Draw();
     }
 
@@ -218,7 +245,7 @@ internal sealed class PluginUi : IDisposable
         if (!ImGuiWindowState.Pressed())
             return false;
         // While the folder picker is open, every press is RSC's (the picker is not a tracked window).
-        if (StorageFolderPicker.ClaimsPress(folderPicker.IsOpen, pressed: true))
+        if (StorageFolderPicker.ClaimsPress(folderPicker.IsOpen || sceneTools.DialogOpen, pressed: true))
             return true;
         var handles = windowTracker.LastHandles;
         // A window opened through Dalamud's menu can appear a frame after IsOpen is set, so the first frames of an
@@ -295,6 +322,7 @@ internal sealed class PluginUi : IDisposable
         private readonly Func<ClientPlace?> location;
         private readonly MainWindowNavigation navigation;
         private readonly SceneHereTab sceneHere;
+        private readonly SceneToolsPanel tools;
         private readonly ObjectRowMenu menu;
         private readonly FurnitureWindow furniture;
         private readonly ActorWindow actors;
@@ -315,7 +343,7 @@ internal sealed class PluginUi : IDisposable
             PluginConnection connection,
             Func<ClientPlace?> location,
             MainWindowNavigation navigation,
-            SceneHereTab sceneHere,
+            SceneToolsPanel tools, SceneHereTab sceneHere,
             ObjectRowMenu menu,
             FurnitureWindow furniture,
             ActorWindow actors,
@@ -329,6 +357,7 @@ internal sealed class PluginUi : IDisposable
             this.location = location;
             this.navigation = navigation;
             this.sceneHere = sceneHere;
+            this.tools = tools;
             this.menu = menu;
             this.furniture = furniture;
             this.actors = actors;
@@ -438,7 +467,7 @@ internal sealed class PluginUi : IDisposable
             switch (tab)
             {
                 case MainTab.SceneHere:
-                    sceneHere.Draw(menu);
+                    sceneHere.Draw(menu, tools);
                     break;
                 case MainTab.FurnitureAndLights:
                     furniture.Draw(menu);

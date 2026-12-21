@@ -39,6 +39,7 @@ public sealed class ProtocolPurityTests
         "Protocol/ProtocolLimits.cs",
         "Protocol/ProtocolMessages.cs",
         "Protocol/SceneLocation.cs",
+        "Protocol/SceneOperationMessages.cs",
         "Protocol/WebSocketControlMessageReader.cs",
         "RSyncStageCraft.Protocol.csproj",
         "Scenes/SceneDocument.cs",

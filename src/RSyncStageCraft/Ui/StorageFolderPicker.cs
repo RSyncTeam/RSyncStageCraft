@@ -30,6 +30,7 @@ internal enum StoragePickerActionKind
     Up,
     Drives,
     Refresh,
+    Go, Create, File,
     /// <summary>"Use this folder": the selected folder, or else the shown one.</summary>
     Choose,
     /// <summary>"Cancel" or the window's close button.</summary>
@@ -49,7 +50,7 @@ internal readonly record struct StoragePickerAction(StoragePickerActionKind Kind
 /// draft. Hiding the section, replacing the picker or unloading discards pending results. Claim left presses
 /// from both gizmos while open.</para>
 /// </summary>
-internal sealed class StorageFolderPicker : IDisposable
+internal sealed partial class StorageFolderPicker : IDisposable
 {
     internal const string Title = "Choose Storage Directory";
     /// <summary>The most subfolders listed at once (a folder with more says so).</summary>
@@ -106,6 +107,15 @@ internal sealed class StorageFolderPicker : IDisposable
 
     /// <summary>The folder "Use this folder" would choose.</summary>
     internal string? Target => Selected ?? Current;
+    internal bool AddressPending => Address != (Current ?? "");
+    internal void SelectFile(string name)
+    {
+        Selected = null;
+        FileName = name;
+    }
+
+    internal StoragePickerAction ActivateFolder(string path, bool doubleClick) =>
+        new(doubleClick && (!LayoutMode || Selected == path) ? StoragePickerActionKind.Enter : StoragePickerActionKind.Select, path);
 
     /// <summary>Whether this frame's left press is claimed from the gizmos: always while the picker is open.</summary>
     internal static bool ClaimsPress(bool pickerOpen, bool pressed) => pickerOpen && pressed;
@@ -121,6 +131,7 @@ internal sealed class StorageFolderPicker : IDisposable
         Error = null;
         if (disposed)
             return 0;
+        LayoutMode = false;
         open = true;
         starting = true;
         startDraft = draft;
@@ -208,6 +219,8 @@ internal sealed class StorageFolderPicker : IDisposable
     /// </summary>
     private void Start(string? draft)
     {
+        if (source is StorageFolderSource real)
+            Shortcuts = real.Shortcuts();
         string? failed = null;
         IReadOnlyList<string> starts;
         try
@@ -243,13 +256,29 @@ internal sealed class StorageFolderPicker : IDisposable
     /// <summary>After the window has ended: what the owner did (reads happen here, outside every ImGui scope).</summary>
     private void Apply(StoragePickerAction action)
     {
+        if (AddressPending && action.Kind is StoragePickerActionKind.File or StoragePickerActionKind.Choose)
+        {
+            ListError = "Open the typed path with Go before confirming.";
+            return;
+        }
         switch (action.Kind)
         {
+            case StoragePickerActionKind.Go:
+                if (StorageDestination.Normalize(action.Path, out var why) is { } address) Navigate(address);
+                else ListError = why;
+                break;
+            case StoragePickerActionKind.File when LayoutMode:
+                if (Selected != null) Navigate(Selected);
+                else ChooseFile();
+                break;
+            case StoragePickerActionKind.Create:
+                MakeFolder();
+                break;
             case StoragePickerActionKind.Enter when action.Path is { } path:
                 Navigate(path);
                 break;
             case StoragePickerActionKind.Select when action.Path is { } path:
-                Selected = string.Equals(Selected, path, StringComparison.OrdinalIgnoreCase) ? null : path;
+                Selected = !LayoutMode && string.Equals(Selected, path, StringComparison.OrdinalIgnoreCase) ? null : path;
                 break;
             case StoragePickerActionKind.Up:
                 if (Current is { } shown && Path.GetDirectoryName(shown) is { Length: > 0 } parent)
@@ -290,6 +319,14 @@ internal sealed class StorageFolderPicker : IDisposable
             if (!source.Exists(path))
                 throw new DirectoryNotFoundException();
             var listed = source.Folders(path, MaximumFolders, out var truncated);
+            var files = Array.Empty<string>();
+            if (LayoutMode && source is StorageFolderSource real)
+            {
+                files = real.JsonFiles(path, MaximumFolders, out var more);
+                truncated |= more;
+            }
+            ChangePath(path);
+            Files = files;
             Current = path;
             entries = listed;
             Truncated = truncated;
@@ -310,6 +347,7 @@ internal sealed class StorageFolderPicker : IDisposable
         try
         {
             var drives = source.Drives();
+            ChangePath(null);
             Current = null;
             entries = drives;
             Truncated = false;
@@ -329,6 +367,9 @@ internal sealed class StorageFolderPicker : IDisposable
         open = false;
         starting = false;
         startDraft = null;
+        ChangePath(null);
+        Shortcuts = [];
+        ChosenFile = null;
         Current = null;
         entries = [];
         Truncated = false;
@@ -363,7 +404,7 @@ internal sealed class StorageFolderPicker : IDisposable
 }
 
 /// <summary>The real folder reads (hidden, system and link folders are not listed).</summary>
-internal sealed class StorageFolderSource : IStorageFolderSource
+internal sealed partial class StorageFolderSource : IStorageFolderSource
 {
     /// <summary>
     /// The listing options. Inaccessible
@@ -379,7 +420,9 @@ internal sealed class StorageFolderSource : IStorageFolderSource
         AttributesToSkip = FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint,
     };
 
-    public bool Exists(string path) => Directory.Exists(path);
+    public bool Exists(string path) => OperatingSystem.IsWindows()
+        ? LocalFolder(path)
+        : Path.IsPathFullyQualified(path) && Directory.Exists(path) && !Core.Storage.StorageFiles.LinkInPath(path);
 
     public IReadOnlyList<string> Drives() =>
         DriveInfo.GetDrives().Where(drive => drive.DriveType == DriveType.Fixed && drive.IsReady)
@@ -405,8 +448,8 @@ internal static class StorageFolderPickerView
     {
         var action = default(StoragePickerAction);
         var keepOpen = true;
-        ImGui.SetNextWindowSize(new Vector2(560, 420) * ImGuiHelpers.GlobalScale, ImGuiCond.FirstUseEver);
-        var visible = ImGui.Begin(StorageFolderPicker.Title + "###rsc-storage-folder", ref keepOpen, ImGuiWindowFlags.NoCollapse);
+        ImGui.SetNextWindowSize(new Vector2(760, 460) * ImGuiHelpers.GlobalScale, ImGuiCond.FirstUseEver);
+        var visible = ImGui.Begin(picker.WindowTitle, ref keepOpen, ImGuiWindowFlags.NoCollapse);
         try
         {
             if (visible)
@@ -423,57 +466,96 @@ internal static class StorageFolderPickerView
     {
         var action = default(StoragePickerAction);
         using var id = ImRaii.PushId("rsc-storage-folder");
-        using (ImRaii.Disabled(picker.Current is null))
+        if (ImGui.Button("Drives")) action = new(StoragePickerActionKind.Drives);
+        if (picker.Current is { } path)
         {
-            if (ImGui.Button("Up"))
-                action = new(StoragePickerActionKind.Up);
+            foreach (var part in StorageFolderPicker.Breadcrumbs(path))
+            {
+                ImGui.SameLine();
+                using var crumb = ImRaii.PushId(part);
+                var name = Path.GetFileName(part);
+                if (ImGui.SmallButton(name.Length == 0 ? part : name))
+                    action = new(StoragePickerActionKind.Enter, part);
+            }
         }
+        if (ImGui.Button("Up")) action = new(StoragePickerActionKind.Up);
         ImGui.SameLine();
-        if (ImGui.Button("Drives"))
-            action = new(StoragePickerActionKind.Drives);
+        if (ImGui.Button("Refresh")) action = new(StoragePickerActionKind.Refresh);
         ImGui.SameLine();
-        if (ImGui.Button("Refresh"))
-            action = new(StoragePickerActionKind.Refresh);
+        using (ImRaii.Disabled(!picker.CanCreate))
+            if (ImGui.Button("New folder")) picker.Creating = !picker.Creating;
         ImGui.SameLine();
-        ImGui.TextUnformatted(picker.Current ?? "Drives on this PC");
+        ImGui.SetNextItemWidth(-1);
+        if (ImGui.InputTextWithHint("##filter", "Search folders and files", ref picker.Filter, 128))
+            picker.FilterChanged();
+        if (picker.Creating)
+        {
+            var create = ImGui.InputTextWithHint("##new", "Folder name", ref picker.NewFolder, 128,
+                ImGuiInputTextFlags.EnterReturnsTrue);
+            ImGui.SameLine();
+            using (ImRaii.Disabled(!picker.CanCreate))
+                if ((ImGui.Button("Create") || create) && picker.CanCreate) action = new(StoragePickerActionKind.Create);
+        }
         if (picker.ListError is { } failed)
-            ImGui.TextColored(new Vector4(0.95f, 0.8f, 0.35f, 1f), failed);
-
-        var footer = ImGui.GetFrameHeightWithSpacing() * 2.5f;
-        using (var list = ImRaii.Child("##folders", new Vector2(-1, -footer), true))
+            ImGui.TextColored(new Vector4(.95f, .65f, .35f, 1f), failed);
+        if (picker.Truncated)
+            ImGui.TextDisabled("Listing limited to the first 1,000 entries of each type.");
+        var footer = ImGui.GetFrameHeightWithSpacing() * (picker.LayoutMode ? 3.5f : 2.5f);
+        var height = Math.Max(UiText.Scaled(60), ImGui.GetContentRegionAvail().Y - footer);
+        using (var side = ImRaii.Child("##places", new Vector2(UiText.Scaled(138), height), true))
+            if (side.Success)
+                foreach (var (label, target) in picker.Shortcuts)
+                    if (ImGui.Selectable(label, picker.Current == target)) action = new(StoragePickerActionKind.Enter, target);
+        ImGui.SameLine();
+        using (var list = ImRaii.Child("##folders", new Vector2(-1, height), true))
         {
             if (list.Success)
             {
-                if (picker.Entries.Count == 0)
-                    ImGui.TextDisabled(picker.Current is null ? "No drives are listed." : "No folders here.");
-                for (var index = 0; index < picker.Entries.Count; index++)
+                var visible = picker.Visible;
+                if (visible.Count == 0)
+                    ImGui.TextDisabled(picker.Filter.Length > 0 ? "No matches." : "No entries here.");
+                VirtualList.Draw(visible.Count, ImGui.GetTextLineHeight(), index =>
                 {
-                    var entry = picker.Entries[index];
+                    var (entry, file) = visible[index];
                     var name = picker.Current is null ? entry : Path.GetFileName(entry);
-                    var selected = string.Equals(picker.Selected, entry, StringComparison.OrdinalIgnoreCase);
-                    if (ImGui.Selectable(name + "##folder-" + index, selected, ImGuiSelectableFlags.AllowDoubleClick))
-                        action = new(ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left) ? StoragePickerActionKind.Enter : StoragePickerActionKind.Select, entry);
-                }
-                if (picker.Truncated)
-                    ImGui.TextDisabled($"Only the first {StorageFolderPicker.MaximumFolders} folders are shown; type or paste the path instead.");
+                    var selected = file ? picker.Selected == null && picker.FileName == name : picker.Selected == entry;
+                    using var row = ImRaii.PushId(index);
+                    if (ImGui.Selectable((file ? "    " : ">  ") + name, selected, ImGuiSelectableFlags.AllowDoubleClick))
+                    {
+                        if (file)
+                        {
+                            var activate = !picker.Saving && picker.Selected == null && picker.FileName == name &&
+                                ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left);
+                            picker.SelectFile(name);
+                            if (activate)
+                                action = new(StoragePickerActionKind.File);
+                        }
+                        else action = picker.ActivateFolder(entry, ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left));
+                    }
+                });
             }
         }
-
-        ImGui.TextUnformatted("Folder: " + (picker.Target ?? "none selected"));
-        using (ImRaii.Disabled(picker.Target is null))
-        {
-            if (ImGui.Button("Use this folder"))
-                action = new(StoragePickerActionKind.Choose);
-        }
-        // A disposed tooltip scope, like every other scope in this window.
-        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+        ImGui.SetNextItemWidth(-UiText.Scaled(50));
+        var enter = ImGui.InputTextWithHint("##address", "Local folder path", ref picker.Address, 1024,
+            ImGuiInputTextFlags.EnterReturnsTrue);
+        ImGui.SameLine();
+        if (ImGui.Button("Go") || enter) action = new(StoragePickerActionKind.Go, picker.Address);
+        if (picker.LayoutMode && ImGui.InputTextWithHint("##file", "Layout.json", ref picker.FileName, 256))
+            picker.SelectFile(picker.FileName);
+        var labelText = !picker.LayoutMode ? "Use this folder" : picker.Selected != null ? "Open folder" :
+            picker.Saving ? "Save new file" : "Open layout";
+        using (ImRaii.Disabled(picker.Target is null || picker.AddressPending))
+            if (ImGui.Button(labelText))
+                action = new(picker.LayoutMode ? StoragePickerActionKind.File : StoragePickerActionKind.Choose);
+        if (!picker.LayoutMode && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             using var tip = ImRaii.Tooltip();
-            ImGui.TextUnformatted("Fills Root directory only; press Use folder there to check, scan and apply it.");
+            ImGui.TextUnformatted("Fills Root directory only. Press Use folder there to check, scan and apply it.");
         }
         ImGui.SameLine();
-        if (ImGui.Button("Cancel"))
-            action = new(StoragePickerActionKind.Cancel);
+        if (ImGui.Button("Cancel")) action = new(StoragePickerActionKind.Cancel);
+        ImGui.SameLine();
+        ImGui.TextUnformatted(picker.Selected ?? picker.Current ?? "Choose a drive");
         return action;
     }
 }

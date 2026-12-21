@@ -315,7 +315,7 @@ public sealed class ReceiverLocalObjectRuntimeTests
                 JitterRatio: 0));
     }
 
-    private sealed class RuntimePorts :
+    internal sealed class RuntimePorts :
         IGameThreadDispatcher,
         IReceiverReadinessPort,
         ILocalObjectRuntimePort

@@ -10,7 +10,7 @@ using RSyncStageCraft.Core.Receiver;
 
 namespace RSyncStageCraft.Ui;
 
-internal enum RowAction { Move, Undo, Redo, Delete }
+internal enum RowAction { Duplicate, Move, Undo, Redo, Delete }
 
 /// <summary>Keep a popup tied to the row the player actually saw, independent of editor selection.</summary>
 internal sealed record RowTarget(AuthoritativeObjectState State, string Name, SceneLocation? Place,
@@ -45,7 +45,7 @@ internal sealed record RowTarget(AuthoritativeObjectState State, string Name, Sc
             RowAction.Move when !hasPose => "Your character's position is unavailable.",
             RowAction.Undo when !history.CanUndo => "No move, rotation or scale change to undo.",
             RowAction.Redo when !history.CanRedo => "No move, rotation or scale change to redo.",
-            RowAction.Move or RowAction.Undo or RowAction.Redo or RowAction.Delete => null,
+            RowAction.Duplicate or RowAction.Move or RowAction.Undo or RowAction.Redo or RowAction.Delete => null,
             _ => "Unavailable action.",
         };
 
@@ -186,13 +186,17 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
         bool Item(RowAction action, string label, string hint)
         {
             var blocked = RowTarget.Block(action, reason, player is not null, offer);
+            if (action == RowAction.Duplicate) blocked ??= furniture.DuplicateBlock(row.State);
             using var disabled = ImRaii.Disabled(blocked is not null);
             var pressed = ImGui.Selectable(label, false, ImGuiSelectableFlags.DontClosePopups);
             HumanLookControls.ItemTooltip(blocked ?? hint);
             return pressed && blocked is null;
         }
 
-        if (Item(RowAction.Move, "Move to me", "Move this object to your character and keep its facing."))
+        if (row.State is FurnitureState or LightState &&
+            Item(RowAction.Duplicate, "Duplicate", "Create your own copy in exactly the same place."))
+            Execute(row, RowAction.Duplicate);
+        else if (Item(RowAction.Move, "Move to me", "Move this object to your character and keep its facing."))
             Execute(row, RowAction.Move);
         else if (Item(RowAction.Undo, EditControls.UndoLabel, "Undo the last move, rotation or scale change. This leaves dye and colour alone."))
             Execute(row, RowAction.Undo);
@@ -220,6 +224,7 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
         if (!Current(row) || !RowTarget.Allows(action, confirmed, Refusal(row), player is not null,
                 connection.History.Offer(row.State)))
             return;
+        if (action == RowAction.Duplicate && furniture.DuplicateBlock(row.State) != null) return;
         selection.Select(row.State.ObjectId);
         if (selection.Selected != row.State.ObjectId || !Current(row) || Refusal(row) is not null)
             return;

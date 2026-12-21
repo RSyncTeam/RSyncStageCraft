@@ -23,10 +23,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static INotificationManager Notifications { get; private set; } = null!;
     [PluginService] internal static ITextureProvider TextureProvider { get; private set; } = null!;
     [PluginService] internal static ITargetManager TargetManager { get; private set; } = null!;
-#if RSC_DEVELOPMENT
-    // The weapon visibility probe's console command only (Debug).
     [PluginService] internal static ICommandManager CommandManager { get; private set; } = null!;
-#endif
 
     /// <summary>
     /// The game log sink. A Release build logs a problem
@@ -76,6 +73,7 @@ public sealed class Plugin : IDalamudPlugin
                 Observations,
                 connection,
                 TextureProvider,
+                CommandManager,
                 () => Location.Current,
                 () => Location.Pose,
                 LogSink.Problem);

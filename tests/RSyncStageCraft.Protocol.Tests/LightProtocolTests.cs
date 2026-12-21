@@ -30,7 +30,7 @@ public sealed class LightProtocolTests
     [Fact]
     public void ProtocolFiveIsCurrentAndOnlyLightPointIsCanonical()
     {
-        Assert.Equal(8, ProtocolConstants.CurrentVersion);
+        Assert.Equal(9, ProtocolConstants.CurrentVersion);
         Assert.Equal("light:point", LightIdentity.Point);
         Assert.True(LightIdentity.IsCanonical("light:point"));
         Assert.False(LightIdentity.IsCanonical("light:spot"));

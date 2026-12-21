@@ -15,7 +15,7 @@ namespace RSyncStageCraft.Core.Lights;
 /// Without an actor host, actors are refused (not drawn).
 /// </summary>
 public sealed class LocalObjectHost :
-    ILocalObjectRuntimePort,
+    ILocalObjectRuntimePort, IFurnitureLoadFailureSink,
     ILocalObjectRuntimeOwnershipDiagnostics,
     ILocalObjectPreviewHost
 {
@@ -58,6 +58,12 @@ public sealed class LocalObjectHost :
         Furniture.Unsupported.Concat(Lights.Unsupported).Concat(Actors?.Unsupported ?? []).ToArray();
 
     public bool IsShutDown => Furniture.IsShutDown && Lights.IsShutDown && (Actors?.IsShutDown ?? true);
+
+    void IFurnitureLoadFailureSink.ForgetReport(RscObjectId id) =>
+        ((IFurnitureLoadFailureSink)Furniture).ForgetReport(id);
+
+    void IFurnitureLoadFailureSink.FailedToLoad(FurnitureState item) =>
+        ((IFurnitureLoadFailureSink)Furniture).FailedToLoad(item);
 
     public ApplyPortResult<LocalObjectInstanceHandle> SpawnOwned(LocalObjectSpawnRequest request) =>
         request.DesiredState switch

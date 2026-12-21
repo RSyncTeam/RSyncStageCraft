@@ -8,7 +8,7 @@ using RSyncStageCraft.Core.Scenes;
 namespace RSyncStageCraft.Tests;
 
 /// <summary>
-/// The protocol-8 golden fixtures. A deterministic corpus (fixed
+/// The protocol-9 golden fixtures. A deterministic corpus (fixed
 /// ids, times and values; synthetic identities only) of one valid frame per
 /// <see cref="ObjectProtocolMessageType"/>, every human kind (state, create,
 /// <c>humanTransform</c> and <c>humanDisplay</c> patches, tombstone, snapshot,
@@ -18,7 +18,7 @@ namespace RSyncStageCraft.Tests;
 /// reader must refuse.
 /// <list type="bullet">
 /// <item>The bytes are those this Protocol's codec writes. They are checked in
-/// under <c>Fixtures/protocol-8/</c> with <c>fixtures.sha256</c>, and emitted
+/// under <c>Fixtures/protocol-9/</c> with <c>fixtures.sha256</c>, and emitted
 /// only when <c>RSC_EMIT_GOLDEN_FIXTURES</c> names a folder (the emission
 /// step; no test writes otherwise).</item>
 /// <item>This Protocol must reproduce every checked-in valid fixture byte for
@@ -36,7 +36,7 @@ public sealed class Protocol8GoldenFixtures
 
     /// <summary>The corpus size: 21 frames and one manifest valid, 29 single-change variants malformed. The private Core's check requires the same.</summary>
     public const int ValidCount = 22;
-    public const int MalformedCount = 29;
+    public const int MalformedCount = 30;
 
     private static readonly RscUserId PlayerA = new("player-a");
     private static readonly RscSceneId Scene = new(Fixed(1));
@@ -164,7 +164,8 @@ public sealed class Protocol8GoldenFixtures
         Mutate("human-transform-scale-member", "update-object-human-transform", root => Add(root, "yaw", "scale", Value(1.0)));
         Mutate("human-tombstone-unknown-kind", "object-deleted-human", root => Set(root, "kind", "Humanoid"));
         Mutate("envelope-protocol-7", "object-created-human", root => Set(root, "protocolVersion", 7));
-        Mutate("envelope-protocol-9", "object-created-human", root => Set(root, "protocolVersion", 9));
+        Mutate("envelope-protocol-8", "object-created-human", root => Set(root, "protocolVersion", 8));
+        Mutate("envelope-protocol-10", "object-created-human", root => Set(root, "protocolVersion", 10));
         Mutate("scene-format-1-with-human", "scene-read-completed-format-3-human", root => Set(root, "formatVersion", 1));
         // On the wire a document is always the current format; the server's file reader holds older files as format 3.
         Mutate("scene-format-2", "scene-read-completed-format-3-human", root => Set(root, "formatVersion", 2));
@@ -212,7 +213,7 @@ public sealed class Protocol8GoldenFixtures
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "RSyncStageCraft-Client.slnx")))
             directory = directory.Parent;
         var root = directory?.FullName ?? throw new InvalidOperationException("Repository root not found.");
-        return Path.Combine(root, "tests", "RSyncStageCraft.Protocol.Tests", "Fixtures", "protocol-8");
+        return Path.Combine(root, "tests", "RSyncStageCraft.Protocol.Tests", "Fixtures", "protocol-9");
     }
 
     private static JsonObject? Holder(JsonNode node, string member)

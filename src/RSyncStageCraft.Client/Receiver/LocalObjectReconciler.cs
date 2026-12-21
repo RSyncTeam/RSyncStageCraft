@@ -62,6 +62,15 @@ public sealed class LocalObjectReconciler
             throw new ArgumentOutOfRangeException(nameof(loadTimeout));
     }
 
+    internal void ForgetReport(RscObjectId id) =>
+        (runtime as IFurnitureLoadFailureSink)?.ForgetReport(id);
+
+    internal void ReportTerminalFailure(AuthoritativeObjectState state)
+    {
+        if (state is FurnitureState item && runtime is IFurnitureLoadFailureSink sink)
+            sink.FailedToLoad(item);
+    }
+
     public async Task<LocalObjectReconcileResult> ReconcileAsync(
         LocalObjectApplyToken token,
         AuthoritativeObjectState desiredState,

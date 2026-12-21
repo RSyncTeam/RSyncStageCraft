@@ -26,7 +26,8 @@ internal sealed class FurnitureLoadingIndicator(PluginConnection connection, Fun
         var desired = connection.Runtime.DesiredLocalObjects();
         var reports = connection.Objects.Unsupported;
         connection.Notices.ObserveObjects(reports, connection.HumanShared?.HostStatus);
-        var excluded = SceneObjectReports.Excluded(reports);
+        var excluded = SceneObjectReports.Excluded(reports).ToHashSet();
+        excluded.UnionWith(connection.Furniture.TerminalIds);
         actors.Draw(connection, here, desired, excluded);
         var progress = SceneObjectLoadProgress.Compute(desired, here, connection.Objects.IsDrawn, excluded);
         if (!progress.IsLoading)

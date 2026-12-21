@@ -93,6 +93,11 @@ public sealed class FurnitureGizmoController
 
     // UI-side requests, consumed by Pump.
     private AuthoritativeObjectState? pendingBegin;
+    private byte? pasteStain;
+    private bool cancelledPasteDye;
+    private bool savingPasteDye;
+    private RscObjectId? partialPasteTarget;
+    private const string PartialPaste = "Properties partially applied. The move or rotation was saved. ";
     private (FurnitureState Basis, Vector3 Position, Quaternion Rotation)? pendingApply;
     private (Vector3 Position, Quaternion Rotation)? pendingMove;
     private bool pendingEnd;
@@ -171,7 +176,8 @@ public sealed class FurnitureGizmoController
         {
             lock (gate)
             {
-                return new(selected, mode, phase, previewPosition, previewRotation, message)
+                var visibleMessage = partialPasteTarget is { } id && selected != id ? null : message;
+                return new(selected, mode, phase, previewPosition, previewRotation, visibleMessage)
                 {
                     Busy = basis?.ObjectId ?? pendingBegin?.ObjectId ?? pendingApply?.Basis.ObjectId,
                 };
@@ -216,6 +222,7 @@ public sealed class FurnitureGizmoController
             pendingMove = null;
             pendingEnd = false;
             pendingCancel = null;
+            partialPasteTarget = null;
             message = null;
             CaptureUnsafe(EditOrigin.Edit);
             previewPosition = PositionOf(state);
@@ -275,7 +282,7 @@ public sealed class FurnitureGizmoController
     /// (returns false) while anything else is in progress or queued.
     /// </summary>
     public bool ApplyTransform(FurnitureState basis, Vector3 position, Quaternion rotation,
-        EditOrigin origin = EditOrigin.Edit)
+        EditOrigin origin = EditOrigin.Edit, byte? stainAfterTransform = null)
     {
         ArgumentNullException.ThrowIfNull(basis);
         if (!FurnitureTransforms.IsValidPosition(position) || !FurnitureTransforms.TryNormalize(rotation, out var normalized))
@@ -286,7 +293,9 @@ public sealed class FurnitureGizmoController
                 selected != basis.ObjectId)
                 return false;
             pendingApply = (basis, position, normalized);
+            pasteStain = stainAfterTransform;
             pendingCancel = null;
+            partialPasteTarget = null;
             message = null;
             CaptureUnsafe(origin);
             return true;
@@ -312,6 +321,7 @@ public sealed class FurnitureGizmoController
             if (phase != FurnitureGizmoPhase.Idle || pendingBegin is not null || pendingApply is not null ||
                 selected != basis.ObjectId || basis.Stain == stain)
                 return false;
+            partialPasteTarget = null;
             message = null;
             phase = FurnitureGizmoPhase.Committing;
             this.basis = basis;
@@ -345,6 +355,7 @@ public sealed class FurnitureGizmoController
             if (phase != FurnitureGizmoPhase.Idle || pendingBegin is not null || pendingApply is not null ||
                 selected != basis.ObjectId)
                 return false;
+            partialPasteTarget = null;
             message = null;
             phase = FurnitureGizmoPhase.Committing;
             this.basis = basis;
@@ -375,6 +386,7 @@ public sealed class FurnitureGizmoController
             if (phase != FurnitureGizmoPhase.Idle || pendingBegin is not null || pendingApply is not null ||
                 selected != basis.ObjectId)
                 return false;
+            partialPasteTarget = null;
             message = null;
             phase = FurnitureGizmoPhase.Committing;
             this.basis = basis;
@@ -419,7 +431,8 @@ public sealed class FurnitureGizmoController
             // Only an unreleased drag is cancelled by a connection change; a
             // released update waits for its outcome (a dropped connection
             // answers it as not delivered).
-            if (phase == FurnitureGizmoPhase.Dragging && (basisSession == 0 || sessionSerial() != basisSession))
+            if (phase == FurnitureGizmoPhase.Dragging &&
+                (basisSession == 0 || sessionSerial() != basisSession || operationGeneration != generation()))
                 CancelUnsafe("The connection changed; the move was discarded.");
 
             if (pendingBegin is { } begin)
@@ -466,6 +479,11 @@ public sealed class FurnitureGizmoController
         if (session == 0)
         {
             ResetUnsafe("Not connected.");
+            return;
+        }
+        if (operationSession != session || operationGeneration != generation())
+        {
+            ResetUnsafe("The scene or connection changed. Try the edit again.");
             return;
         }
         var started = host.BeginPreview(begin);
@@ -596,14 +614,47 @@ public sealed class FurnitureGizmoController
             ConfirmUnsafe(result);
         }
 
+        // A canceled second patch stays canceled even if selection returns while the
+        // transform is still in flight. Only a confirmed first patch warrants a warning.
+        if (cancelledPasteDye && status != FurniturePreviewStatus.Committing)
+        {
+            ResetUnsafe(PartialPaste + "Dye was not applied. Check the item before pasting the dye again.",
+                basis?.ObjectId);
+            return;
+        }
+
         switch (status)
         {
             case FurniturePreviewStatus.Committing:
                 return;
             case FurniturePreviewStatus.Faulted:
-                ResetUnsafe("The item hit a game error and is being redrawn.");
+                ResetUnsafe(pasteStain.HasValue
+                    ? PartialPaste + "Dye was not applied. Wait for the item to redraw before trying again."
+                    : "The item hit a game error and is being redrawn.", pasteStain.HasValue ? basis?.ObjectId : null);
                 return;
             default:
+                // Protocol 8 has distinct transform and dye patches. Never rebase
+                // the second patch onto an intervening edit, even from this user.
+                if (pasteStain is { } stain)
+                {
+                    if (commit?.Result.Completion is { Kind: ObjectMutationCompletionKind.Update, State: FurnitureState after }
+                        && sentBasis is FurnitureState before && after.ObjectId == before.ObjectId
+                        && after.Location == before.Location && after.Revision.Value > before.Revision.Value
+                        && selected == after.ObjectId && operationSession != 0 && operationSession == sessionSerial()
+                        && operationGeneration == generation() && authoritative(after.ObjectId) == after)
+                    {
+                        ResetUnsafe(null);
+                        savingPasteDye = ApplyStain(after, stain);
+                        if (!savingPasteDye && after.Stain != stain)
+                        {
+                            partialPasteTarget = after.ObjectId;
+                            message = PartialPaste + "Dye was not applied. Try pasting just the dye.";
+                        }
+                    }
+                    else
+                        ResetUnsafe(PartialPaste + "The item or session changed. Check the item before pasting the dye again.", basis?.ObjectId);
+                    return;
+                }
                 // Superseded by the authoritative state (or the object was
                 // released here): the shown state is authoritative again.
                 ResetUnsafe(null);
@@ -627,8 +678,16 @@ public sealed class FurnitureGizmoController
                 : new ServerCommandResult(ServerCommandStatus.NotConnected);
             if (!result.Completed)
             {
-                // Nothing changed on the server; the shown state is still
-                // the shared one.
+                if (savingPasteDye)
+                {
+                    var unknown = result.OutcomeUnknown || result.Status is ServerCommandStatus.NotConnected or ServerCommandStatus.Cancelled;
+                    ResetUnsafe(PartialPaste + (unknown
+                        ? "Dye status is unknown. Check the current dye after reconnecting before trying again."
+                        : result.RejectReason == ProtocolRejectReason.StaleRevision
+                            ? "The item changed. Dye was not applied. Check it before trying again."
+                            : "Dye was not applied. Try pasting just the dye."), start.ObjectId);
+                    return;
+                }
                 ResetUnsafe(result.Status switch
                 {
                     ServerCommandStatus.Rejected when result.RejectReason == ProtocolRejectReason.StaleRevision =>
@@ -651,6 +710,9 @@ public sealed class FurnitureGizmoController
 
     private void RequestCancelUnsafe(string? reason)
     {
+        if (phase == FurnitureGizmoPhase.Committing && pasteStain.HasValue)
+            cancelledPasteDye = true;
+        pasteStain = null;
         pendingBegin = null;
         pendingApply = null;
         pendingMove = null;
@@ -707,8 +769,12 @@ public sealed class FurnitureGizmoController
         confirmed(new TransformReceipt(origin, operationGeneration, sent, after));
     }
 
-    private void ResetUnsafe(string? reason)
+    private void ResetUnsafe(string? reason, RscObjectId? partialTarget = null)
     {
+        cancelledPasteDye = false;
+        pasteStain = null;
+        partialPasteTarget = partialTarget;
+        savingPasteDye = false;
         phase = FurnitureGizmoPhase.Idle;
         origin = EditOrigin.Edit;
         operationSession = 0;
