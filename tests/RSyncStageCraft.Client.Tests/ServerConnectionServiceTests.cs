@@ -1,5 +1,7 @@
+using RSyncStageCraft.Core.Location;
 using System.Net.WebSockets;
 using RSyncStageCraft.Core;
+using Furniture = RSyncStageCraft.Core.Furniture;
 using RSyncStageCraft.Core.Authentication;
 using RSyncStageCraft.Core.Connection;
 using RSyncStageCraft.Core.Protocol;
@@ -15,9 +17,9 @@ namespace RSyncStageCraft.Tests;
 /// </summary>
 public sealed class ServerConnectionServiceTests
 {
-    private const string Key = "rsc1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    internal const string Key = "rsc1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     private const string OtherKey = "rsc1.cccccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
-    private const string Endpoint = "wss://rsc.example.test/rsc/v1/control";
+    internal const string Endpoint = "wss://rsc.example.test/rsc/v1/control";
     private static readonly TimeSpan Quick = TimeSpan.FromSeconds(3);
 
     private static readonly ReceiverDependencySnapshot PluginsReady = new(true, true, true, true, false);
@@ -174,6 +176,31 @@ public sealed class ServerConnectionServiceTests
     }
 
     [Fact]
+    public async Task SceneProtocol9RecognizedVersionRefusalShowsUpdateWithoutRetry()
+    {
+        const string update = "Update RSyncStageCraft to Protocol 9.";
+        var settings = new Settings(Endpoint, Key, enabled: true);
+        var connects = 0;
+        await using var service = new ServerConnectionService(
+            CreateRuntime(), settings.Read, _ => Task.FromResult(PluginsReady),
+            (_, _) =>
+            {
+                Interlocked.Increment(ref connects);
+                var socket = new ClientAuthenticationCoordinatorTests.ScriptedSocket
+                {
+                    ReportedClose = WebSocketCloseStatus.ProtocolError,
+                    ReportedReason = update,
+                };
+                socket.Add([], type: WebSocketMessageType.Close);
+                return Task.FromResult<WebSocket>(socket);
+            }, options: SlowNetwork());
+        service.Start();
+        await WaitForAsync(service, status => status.State == ServerConnectionState.SignInRefused, Quick);
+        Assert.Equal(update, service.Status.Detail);
+        Assert.Equal(1, Volatile.Read(ref connects));
+    }
+
+    [Fact]
     public async Task ReconnectAfterARefusalAllowsTheRetryAgain()
     {
         var settings = new Settings(Endpoint, Key, enabled: true);
@@ -235,6 +262,34 @@ public sealed class ServerConnectionServiceTests
         await runtime.ShutdownAsync();
     }
 
+    [Fact]
+    public async Task FurnitureCreationAndDuplicationRequireInspectedSingletonsBeforeQueueing()
+    {
+        var row = new Furniture.FurnitureCatalogRow(FurnitureSource.Indoor, 6000, 12, "Desk");
+        var assets = new FakeFurnitureAssets();
+        assets.AddSingleModel(row);
+        var path = Furniture.FurnitureModelPaths.Layout(row.Source, row.ModelKey);
+        assets.Layouts[path] = [.. assets.Layouts[path], .. assets.Layouts[path]];
+        var resolver = new Furniture.FurnitureSupportResolver(new Furniture.FurnitureCatalog([row]), assets);
+        Assert.False(resolver.Resolve(row.Identity).IsSupported);
+        var runtime = CreateRuntime();
+        await using var service = new ServerConnectionService(runtime, () => new(Endpoint, Key, false),
+            _ => Task.FromResult(PluginsReady), furnishings: resolver);
+        var attempts = 0;
+        var editor = new Furniture.FurnitureEditor((request, token) =>
+        {
+            attempts++;
+            return service.SubmitAsync(request, token);
+        });
+        var here = TestLocations.Default;
+        var state = new FurnitureState(new(Guid.NewGuid()), new(1), new("a"), LocationScenes.SceneFor(here),
+            row.Identity, new(1, 2, 3), new(0, 0, 0, 1)) { Location = here };
+        Assert.Equal(ServerCommandStatus.Invalid, (await editor.PlaceAsync(here, row.Identity, new(1, 2, 3), 0)).Status);
+        Assert.Equal(ServerCommandStatus.Invalid, (await editor.DuplicateAsync(here, state)).Status);
+        Assert.Equal(2, attempts);
+        await runtime.ShutdownAsync();
+    }
+
     private static RSyncStageCraftRuntime CreateRuntime()
     {
         var ports = new TestGamePorts();
@@ -271,6 +326,84 @@ public sealed class ServerConnectionServiceTests
                 Assert.Fail("Timed out waiting for the condition.");
             await Task.Delay(TimeSpan.FromMilliseconds(10));
         }
+    }
+
+    [Fact]
+    public async Task ScenePhaseBScriptedTransportAcknowledgesTransactionAfterBatchOnly()
+    {
+        var rows = ScenePhaseBTests.Rows;
+        var socket = new ClientAuthenticationCoordinatorTests.ScriptedSocket();
+        socket.Add(AuthenticationMessageCodec.EncodeAuthorization(new(2, 3, 4, "synthetic-a")));
+        var codec = new ObjectControlMessageCodec();
+        var ports = new TestGamePorts();
+        var runtime = new RSyncStageCraftRuntime(ports, ports);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var acks = new System.Collections.Concurrent.ConcurrentQueue<long>();
+        SceneOperationIdentity? operation = null;
+        socket.SendStep = (data, token) =>
+        {
+            if (!codec.TryDecode(data, out var message, out _)) return ValueTask.CompletedTask;
+            var id = message!.Envelope.MessageId;
+            void Reply(ObjectProtocolMessageType type, object payload)
+            {
+                Assert.True(codec.TryEncode(message.Envelope with { MessageType = type }, payload,
+                    out var bytes, out var error), error.ToString());
+                socket.Add(bytes);
+            }
+            switch (message.Payload)
+            {
+                case ObjectSnapshotRequest:
+                    Reply(ObjectProtocolMessageType.ObjectSnapshotCompleted,
+                        new ObjectSnapshotCompletion(id, (ObjectSnapshotMessage)rows[0]));
+                    break;
+                case ObjectStreamAcknowledgement ack:
+                    acks.Enqueue(ack.AppliedThrough.Value);
+                    if (ack.AppliedThrough.Value == 100) ready.TrySetResult();
+                    if (ack.AppliedThrough.Value == 101) applied.TrySetResult();
+                    break;
+                case PreviewClearRequest:
+                    Reply(ObjectProtocolMessageType.PreviewClearCompleted,
+                        ((PreviewClearCompleted)rows[2]) with { RequestId = id });
+                    break;
+                case GetRestoreStatusRequest:
+                    Reply(ObjectProtocolMessageType.RestoreStatusCompleted,
+                        ((RestoreStatusCompleted)rows[17]) with { RequestId = id, NextOperationSequence = 1 });
+                    break;
+                case CommitClearRequest clear:
+                    operation = clear.Operation;
+                    Reply(ObjectProtocolMessageType.SceneOperationCompleted,
+                        ((SceneOperationCompleted)rows[4]) with { RequestId = id, Operation = clear.Operation });
+                    break;
+                case ObjectEventBatchRequest batch:
+                    var advance = operation.HasValue && batch.After.Value == 100;
+                    if (advance)
+                    {
+                        Assert.Equal(new long[] { 100 }, acks.ToArray());
+                        Reply(ObjectProtocolMessageType.SceneTransaction,
+                            ((SceneTransaction)rows[5]) with { TransactionId = operation!.Value.OperationId });
+                    }
+                    var through = advance ? new ServerSequence(101) : batch.After;
+                    Reply(ObjectProtocolMessageType.ObjectEventBatchCompleted,
+                        new ObjectEventBatchCompletion(id, advance ? ObjectEventBatchCompletionStatus.Advanced :
+                            ObjectEventBatchCompletionStatus.UpToDate, batch.After, through, through, advance ? 1 : 0, false));
+                    break;
+            }
+            return ValueTask.CompletedTask;
+        };
+        await using var service = new ServerConnectionService(runtime, () => new(Endpoint, Key, true),
+            _ => Task.FromResult(PluginsReady), (_, _) => Task.FromResult<WebSocket>(socket), options: SlowNetwork());
+        service.Start();
+        var wait = TimeSpan.FromSeconds(10);
+        await ready.Task.WaitAsync(wait);
+        var location = ((PreviewClearRequest)rows[1]).Location;
+        var preview = await service.Scenes.PreviewAsync(location, true, true).WaitAsync(wait);
+        var result = await service.Scenes.ClearAsync(location,
+            Assert.IsType<PreviewClearCompleted>(preview.SceneReply), true).WaitAsync(wait);
+        Assert.True(result.Completed);
+        await applied.Task.WaitAsync(wait);
+        Assert.Equal(new long[] { 100, 101 }, acks.ToArray());
+        Assert.Equal(2, runtime.Receiver.GetDesiredLocalObjects().Count);
     }
 
     private sealed class Settings(string endpoint, string key, bool enabled)

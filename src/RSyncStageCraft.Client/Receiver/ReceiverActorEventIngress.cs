@@ -84,7 +84,7 @@ public sealed class ReceiverActorEventIngress
     /// </summary>
     internal bool InitializeFromSnapshotWatermark(
         ReceiverSessionKey receiverSession,
-        ServerSequence watermark)
+        ServerSequence watermark, HashSet<RscObjectId>? overflow = null)
     {
         if (!receiverSession.IsValid || !watermark.IsValid)
             return false;
@@ -98,6 +98,13 @@ public sealed class ReceiverActorEventIngress
                     if (session == receiverSession)
                         return currentSequence == watermark;
 
+                    // Transfer the staged queue under the same fence as the cursor.
+                    if (overflow != null)
+                    {
+                        if (localObjectIngress is null || overflow.Count > ProtocolLimits.MaximumObjectsPerSnapshot)
+                            return false;
+                        deferred = overflow;
+                    }
                     session = receiverSession;
                     currentSequence = watermark;
                     return true;
@@ -109,12 +116,12 @@ public sealed class ReceiverActorEventIngress
     public ReceiverActorIngressResult AcceptCreated(
         ReceiverSessionKey receiverSession,
         ObjectCreatedMessage message) =>
-        AcceptState(receiverSession, message.Sequence, message.State, message.IsValid);
+        AcceptState(receiverSession, message.Sequence, message.State, message.IsValid, update: false);
 
     public ReceiverActorIngressResult AcceptUpdated(
         ReceiverSessionKey receiverSession,
         ObjectUpdatedMessage message) =>
-        AcceptState(receiverSession, message.Sequence, message.State, message.IsValid);
+        AcceptState(receiverSession, message.Sequence, message.State, message.IsValid, update: true);
 
     public ReceiverActorIngressResult AcceptDeleted(
         ReceiverSessionKey receiverSession,
@@ -144,9 +151,13 @@ public sealed class ReceiverActorEventIngress
                                 ReceiverActorIngressStatus.IgnoredUnsupportedKind);
                         }
 
+                        if (!localObjectIngress.CanAdmit(receiverSession, message.Tombstone.ObjectId,
+                            message.Tombstone.Kind, update: false))
+                            return ResultUnsafe(ReceiverActorIngressStatus.StateRejected);
                         var local = localObjectIngress.AcceptRemoval(
                             receiverSession,
                             message.Tombstone);
+                        local = CoalesceDuringDrainUnsafe(local);
                         if (!local.Accepted)
                             return FromLocalUnsafe(local);
 
@@ -166,6 +177,124 @@ public sealed class ReceiverActorEventIngress
             : Result(ReceiverActorIngressStatus.InactiveSession);
     }
 
+    // One coalescing slot per retained identity, bounded by snapshot capacity.
+    private HashSet<RscObjectId> deferred = [];
+
+    public ReceiverActorIngressResult AcceptTransaction(ReceiverSessionKey receiverSession, SceneTransaction message)
+    {
+        if (localObjectIngress is null || !message.TryNormalize(out var tx))
+            return Result(ReceiverActorIngressStatus.Invalid);
+        lock (gate)
+            if (ValidateSequenceUnsafe(receiverSession, tx.Sequence) is { } invalid)
+                return ResultUnsafe(invalid);
+
+        var added = new DesiredLocalObjectSnapshotState[tx.AddedObjects.Count];
+        for (var i = 0; i < added.Length; i++)
+        {
+            var state = tx.AddedObjects[i];
+            if (state.Location is not { } place || Location.LocationScenes.SceneFor(place) != state.SceneId ||
+                !localObjectIngress.TryComputeFingerprint(state, out var fingerprint))
+                return Result(ReceiverActorIngressStatus.StateRejected);
+            added[i] = new(state, fingerprint);
+        }
+
+        ReceiverActorIngressResult Commit() =>
+            authority.TryExecute(receiverSession, () =>
+            {
+                lock (gate)
+                {
+                    if (ValidateSequenceUnsafe(receiverSession, tx.Sequence) is { } status)
+                        return ResultUnsafe(status);
+                    deferred.EnsureCapacity(Math.Min(ProtocolLimits.MaximumObjectsPerSnapshot,
+                        deferred.Count + added.Length + tx.Tombstones.Count));
+                    if (!localObjectIngress.ApplyTransaction(receiverSession, added, tx.Tombstones))
+                        return ResultUnsafe(ReceiverActorIngressStatus.StateRejected);
+                    foreach (var item in added) deferred.Add(item.State.ObjectId);
+                    foreach (var entry in tx.Tombstones) deferred.Add(entry.ObjectId);
+                    currentSequence = tx.Sequence;
+                    return ResultUnsafe(ReceiverActorIngressStatus.Accepted);
+                }
+            }, out var result) ? result : Result(ReceiverActorIngressStatus.InactiveSession);
+
+        return TryExecuteIfReady(Commit, out var admitted)
+            ? admitted : Result(ReceiverActorIngressStatus.InactiveSession);
+    }
+
+    private ReceiverLocalObjectIngressResult CoalesceDuringDrainUnsafe(ReceiverLocalObjectIngressResult local)
+    {
+        // A following update/delete can supersede work still waiting for the mailbox.
+        if (local.Status == ReceiverLocalObjectIngressStatus.AdmissionBackpressure &&
+            deferred.Count != 0 && local.WorkToken.IsValid && local.WorkToken.Session == session)
+        {
+            deferred.Add(local.WorkToken.ObjectId);
+            return local with { Status = ReceiverLocalObjectIngressStatus.Accepted };
+        }
+        return local;
+    }
+
+    private readonly HashSet<RscObjectId> waitingForRetry = [];
+
+    internal void DeferRetry(LocalObjectApplyToken token)
+    {
+        lock (gate)
+        {
+            if (session == token.Session)
+            {
+                deferred.Add(token.ObjectId);
+                waitingForRetry.Add(token.ObjectId);
+            }
+        }
+    }
+
+    internal void DrainUnowned(ReceiverSessionKey key, int maximum, DesiredLocalObjectStore store,
+        LocalObjectOwnershipLedger ledger, LocalObjectApplyCoordinator coordinator, LocalObjectApplyRetryQueue retries)
+    {
+        authority.TryExecute(key, () =>
+        {
+            lock (gate)
+            {
+                if (session != key) return false;
+                store.CompleteUnowned(key, maximum, removal =>
+                {
+                    var id = removal.ObjectId;
+                    if (ledger.TryGetObject(key, id, out _) || !coordinator.CancelQueuedIfInactive(key, id))
+                        return false;
+                    retries.TryRemoveSuperseded(removal.Token);
+                    retries.TryRemove(removal.Token);
+                    deferred.Remove(id);
+                    waitingForRetry.Remove(id);
+                    return true;
+                });
+                store.RetireCompleted(key, maximum, id => !deferred.Contains(id) &&
+                    !coordinator.Tracks(key, id) && !retries.Tracks(key, id) && !ledger.TryGetObject(key, id, out _));
+                return true;
+            }
+        }, out _);
+    }
+
+    internal void AdmitDeferred(ReceiverSessionKey receiverSession, int maximum,
+        DesiredLocalObjectStore? store, int retrySlots, Func<RscObjectId, bool> idle)
+    {
+        authority.TryExecute(receiverSession, () =>
+        {
+            lock (gate)
+            {
+                if (session != receiverSession) return false;
+                store?.RetireCompleted(receiverSession, maximum, id => !deferred.Contains(id) && idle(id));
+                if (deferred.Count == 0) return false;
+                foreach (var id in deferred.Where(id => !waitingForRetry.Contains(id) || retrySlots > 0)
+                    .Take(maximum).ToArray())
+                {
+                    if (retrySlots == 0 && waitingForRetry.Contains(id)) continue;
+                    if (!localObjectIngress!.AdmitLatest(receiverSession, id)) continue;
+                    if (waitingForRetry.Remove(id)) retrySlots--;
+                    deferred.Remove(id);
+                }
+                return true;
+            }
+        }, out _);
+    }
+
     public bool ClearSession(ReceiverSessionKey receiverSession)
     {
         lock (gate)
@@ -173,6 +302,8 @@ public sealed class ReceiverActorEventIngress
             if (session != receiverSession)
                 return false;
 
+            deferred.Clear();
+            waitingForRetry.Clear();
             session = null;
             currentSequence = default;
             return true;
@@ -183,7 +314,7 @@ public sealed class ReceiverActorEventIngress
         ReceiverSessionKey receiverSession,
         ServerSequence sequence,
         AuthoritativeObjectState state,
-        bool messageIsValid)
+        bool messageIsValid, bool update)
     {
         if (!messageIsValid || state is null)
             return Result(ReceiverActorIngressStatus.Invalid);
@@ -240,12 +371,16 @@ public sealed class ReceiverActorEventIngress
                                 ReceiverActorIngressStatus.IgnoredUnsupportedKind);
                         }
 
+                        if (!localObjectIngress.CanAdmit(receiverSession, state.ObjectId, state.Kind, update))
+                            return ResultUnsafe(ReceiverActorIngressStatus.StateRejected);
+
                         var local = localFingerprint is null
                             ? localObjectIngress.AcceptState(receiverSession, state)
                             : localObjectIngress.AcceptState(
                                 receiverSession,
                                 state,
                                 localFingerprint);
+                        local = CoalesceDuringDrainUnsafe(local);
                         if (!local.Accepted)
                             return FromLocalUnsafe(local);
 

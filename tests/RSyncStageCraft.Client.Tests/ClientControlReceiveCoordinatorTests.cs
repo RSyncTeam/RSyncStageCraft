@@ -13,6 +13,50 @@ namespace RSyncStageCraft.Tests;
 
 public sealed class ClientControlReceiveCoordinatorTests
 {
+    [Theory]
+    [InlineData(8192, -1)]
+    [InlineData(16383, 0)]
+    [InlineData(1024, 0)]
+    [InlineData(4096, 1)]
+    [InlineData(16384, 1)]
+    public async Task DefaultControlReaderChecksBytesAcrossShortReads(int chunk, int delta)
+    {
+        await using var fixture = new ClientAuthenticationCoordinatorTests.Fixture();
+        using var socket = new ClientAuthenticationCoordinatorTests.ScriptedSocket();
+        var authenticated = await fixture.AuthenticateAsync(socket);
+        var header = Encode(authenticated.Result.Binding!.Remote, EmptySnapshot());
+        var body = new byte[ProtocolLimits.MaximumControlMessageBytes + delta];
+        Array.Fill(body, (byte)' ');
+        header.CopyTo(body, 0);
+        for (int offset = 0; offset < body.Length; offset += chunk)
+            socket.Add(body[offset..Math.Min(offset + chunk, body.Length)], end: false);
+        socket.Add([]);
+        var result = await fixture.Runtime.Authentication.ReceiveControlAsync(authenticated.Connection, socket);
+        if (delta <= 0)
+        {
+            Assert.True(result.Accepted);
+            Assert.Equal(WebSocketControlReadStatus.MessageReceived, result.ReadStatus);
+        }
+        else
+        {
+            Assert.Equal(WebSocketControlReadStatus.MessageTooLarge, result.ReadStatus);
+            Assert.True(result.Terminal);
+            fixture.AssertRetired(authenticated.Connection);
+        }
+    }
+
+    [Fact]
+    public async Task EmptyReadsDoNotExpandClientBudget()
+    {
+        await using var fixture = new ClientAuthenticationCoordinatorTests.Fixture();
+        using var socket = new ClientAuthenticationCoordinatorTests.ScriptedSocket();
+        var authenticated = await fixture.AuthenticateAsync(socket);
+        for (int i = 0; i < 1024; i++) socket.Add([], end: false);
+        var result = await fixture.Runtime.Authentication.ReceiveControlAsync(authenticated.Connection, socket);
+        Assert.Equal(WebSocketControlReadStatus.SegmentLimitExceeded, result.ReadStatus);
+        Assert.True(result.Terminal);
+    }
+
     [Fact]
     public async Task RealWebSocketHandsAuthenticationDirectlyToExactControlIntake()
     {

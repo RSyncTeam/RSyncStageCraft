@@ -705,6 +705,29 @@ public sealed class ObjectControlsTests
     }
 
     [Fact]
+    public void ControlsMeasureExpandableContentAndRespectManualHeightScaleAndViewport()
+    {
+        var model = new ObjectPanelHeight();
+        Vector2 Size(int selection = 1, float? top = null) =>
+            model.Size(selection, RscObjectKind.Furniture, 1, new(1000, 800), top);
+        model.Measure(1, 320, 1);
+        Assert.Equal(new Vector2(408, 320), Size());
+        model.Measure(1, 610, 1);
+        Assert.Equal(new Vector2(408, 610), Size());
+        Assert.Equal(new Vector2(408, 200), Size(top: 600));
+        model.Resize(280, 1, 800);
+        model.Measure(1, 700, 1);
+        Assert.Equal(new Vector2(408, 280), Size());
+        Assert.Equal(new Vector2(816, 560), model.Size(1, RscObjectKind.Light, 2, new(900, 800)));
+        Assert.Equal(new Vector2(300, 100), model.Size(1, RscObjectKind.Actor, 1, new(300, 100)));
+        model.Automatic();
+        Assert.Equal(new Vector2(408, 700), Size());
+        model.Resize(190, 1, 800);
+        model.Measure(2, 510, 1);
+        Assert.Equal(new Vector2(408, 510), Size(2));
+    }
+
+    [Fact]
     public void FixedControlsUseTheActualReportedInputRectangleAndKeepTheirDraggedPosition()
     {
         var source = File.ReadAllText(Path.Combine(RepositoryRoot(), "src", "RSyncStageCraft", "Ui", "ObjectControlsWindow.cs"));

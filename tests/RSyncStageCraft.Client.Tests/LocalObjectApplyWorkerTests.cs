@@ -151,6 +151,7 @@ public sealed class LocalObjectApplyWorkerTests
         var removed = await fixture.Worker.TryProcessNextAsync(DateTimeOffset.UtcNow);
 
         Assert.True(removed.Outcome.Succeeded);
+        Assert.Equal(fixture.ObjectId, Assert.Single(fixture.Runtime.Forgotten));
         Assert.Equal(1, fixture.Runtime.SpawnCalls);
         Assert.Equal(0, fixture.Runtime.ReleaseCalls);
         Assert.Equal(0, fixture.Retries.Count);
@@ -182,9 +183,11 @@ public sealed class LocalObjectApplyWorkerTests
             now + TimeSpan.FromSeconds(3),
             maximumEntries: 1));
 
+        Assert.Empty(fixture.Runtime.Failed);
         var exhausted = await fixture.Worker.TryProcessNextAsync(
             now + TimeSpan.FromSeconds(3));
 
+        Assert.Equal(fixture.Current.State, Assert.Single(fixture.Runtime.Failed));
         Assert.True(exhausted.Outcome.Retryable);
         Assert.Equal(
             LocalObjectApplyRetryScheduleStatus.Exhausted,
@@ -400,8 +403,12 @@ public sealed class LocalObjectApplyWorkerTests
         }
     }
 
-    private sealed class TestRuntime : ILocalObjectRuntimePort
+    private sealed class TestRuntime : ILocalObjectRuntimePort, IFurnitureLoadFailureSink
     {
+        public List<RscObjectId> Forgotten { get; } = [];
+        public void ForgetReport(RscObjectId id) => Forgotten.Add(id);
+        public List<FurnitureState> Failed { get; } = [];
+        public void FailedToLoad(FurnitureState item) => Failed.Add(item);
         public ApplyPortStatus SpawnStatus { get; set; } = ApplyPortStatus.Succeeded;
         public int SpawnCalls { get; private set; }
         public int ReleaseCalls { get; private set; }

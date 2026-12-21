@@ -7,14 +7,24 @@ public readonly record struct WebSocketControlReadLimits(
     int MaximumReceiveSegments,
     TimeSpan PartialMessageTimeout)
 {
-    public const int MaximumReceiveSegmentsHardLimit = 4096;
+    // Small explicit limits retain their exact semantics. Larger budgets are
+    // available only as the message makes progress, including at the byte boundary.
+    private const int MaximumInitialReads = 4096;
+    public int InitialReads { get; init; } = MaximumInitialReads;
+    public const int MaximumReceiveSegmentsHardLimit = MaximumInitialReads + ProtocolLimits.MaximumControlMessageBytes / 1024;
+
+    internal int ReadBudget(int bytes) =>
+        Math.Min(MaximumReceiveSegments, InitialReads + bytes / 1024);
+
     public static readonly TimeSpan MaximumPartialMessageTimeout = TimeSpan.FromMinutes(2);
     public static WebSocketControlReadLimits Default => new(
         ProtocolLimits.MaximumControlMessageBytes, MaximumReceiveSegmentsHardLimit, TimeSpan.FromSeconds(30));
 
     public bool IsValid =>
         MaximumMessageBytes > 0 && MaximumMessageBytes <= ProtocolLimits.MaximumControlMessageBytes &&
+        InitialReads is > 0 and <= MaximumInitialReads &&
         MaximumReceiveSegments > 0 && MaximumReceiveSegments <= MaximumReceiveSegmentsHardLimit &&
+        MaximumReceiveSegments <= InitialReads + MaximumMessageBytes / 1024 &&
         PartialMessageTimeout > TimeSpan.Zero && PartialMessageTimeout <= MaximumPartialMessageTimeout;
 }
 
@@ -100,7 +110,7 @@ public sealed class WebSocketControlMessageReader
                 cancellationToken, deadline.Token);
             try
             {
-                for (var segment = 0; segment < limits.MaximumReceiveSegments; segment++)
+                for (var segment = 0; segment < limits.ReadBudget(length); segment++)
                 {
                     var received = await socket.ReceiveAsync(scratch.AsMemory(), receiveCancellation.Token)
                         .ConfigureAwait(false);

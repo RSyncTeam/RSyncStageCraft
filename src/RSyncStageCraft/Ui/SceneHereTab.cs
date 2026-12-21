@@ -17,6 +17,7 @@ internal sealed class SceneHereTab
 {
     private static float Row => UiText.Scaled(22f);
     private readonly SceneFilter filter = new();
+    private readonly SceneFurnishingCache furnishings = new();
     private readonly Func<PlayerPose?> pose;
     private static readonly Vector4 Waiting = new(0.95f, 0.8f, 0.35f, 1f);
     private static readonly Vector4 Bad = new(0.95f, 0.45f, 0.4f, 1f);
@@ -42,7 +43,7 @@ internal sealed class SceneHereTab
 
     internal const string FurnishingsTitle = "Furnishings & lights";
 
-    internal void Draw(ObjectRowMenu menu)
+    internal void Draw(ObjectRowMenu menu, SceneToolsPanel tools)
     {
         var here = location();
         if (here?.Scene is not { } place)
@@ -51,8 +52,11 @@ internal sealed class SceneHereTab
         }
         else
         {
+            tools.Draw(place);
+            var snapshot = connection.Runtime.DesiredLocalObjects();
+            var furnishingRows = furnishings.Read(snapshot, place, connection.Service.SelfUserId, FurnitureName);
             var rows = SceneHere.Rows(
-                connection.Runtime.DesiredLocalObjects(),
+                snapshot.Where(state => state is ActorState),
                 place,
                 connection.Service.SelfUserId,
                 FurnitureName,
@@ -62,8 +66,9 @@ internal sealed class SceneHereTab
                 Core.Actors.Humans.HumanActorsHere.In(connection.Runtime.HumanActors.Read(), place),
                 connection.Service.SelfUserId,
                 connection.HumanLooks.NameOf)).ToArray();
-            var (actorRows, furnishingRows) = SceneHere.Split(rows);
-            DrawFilter(rows);
+            var (actorRows, _) = SceneHere.Split(rows);
+            var combined = actorRows.Concat(furnishingRows);
+            DrawFilter(combined);
             DrawRows(menu, "##scene-here-actors", actorRows, actorsFollow, actorSearch, "Search actors",
                 SceneHere.ActorCounts(actorRows, ActorCapacityPolicy.ActiveMaximumActorsPerScene));
             ImGui.Spacing();
@@ -72,7 +77,7 @@ internal sealed class SceneHereTab
             PanelWidgets.NextButton(counts);
             DrawRows(menu, "##scene-here-furnishings", furnishingRows, furnishingsFollow, furnishingSearch, "Search furniture and lights",
                 counts);
-            DrawEditor(rows);
+            DrawEditor(combined);
         }
         DrawNotDrawn();
     }
@@ -81,7 +86,7 @@ internal sealed class SceneHereTab
     /// The selected object's editor is in Object controls; this
     /// tab draws one line for it, and Open in its tab.
     /// </summary>
-    private void DrawEditor(IReadOnlyList<SceneHereRow> rows)
+    private void DrawEditor(IEnumerable<SceneHereRow> rows)
     {
         var selected = selection.Selected;
         var row = rows.FirstOrDefault(candidate => candidate.ObjectId == selected);
@@ -103,7 +108,7 @@ internal sealed class SceneHereTab
 
     internal const string OpenInTabLabel = "Open in its tab";
 
-    private void DrawFilter(IReadOnlyList<SceneHereRow> rows)
+    private void DrawFilter(IEnumerable<SceneHereRow> rows)
     {
         var before = filter.Choice;
         if (connection.Service.SelfUserId is not { IsValid: true } || rows.Any(row => !row.PlacedBy.IsValid))
@@ -207,10 +212,12 @@ internal sealed class SceneHereTab
     private void DrawNotDrawn()
     {
         var reports = connection.Objects.Unsupported;
-        if (reports.Count == 0)
+        var omitted = Math.Max(0, connection.Furniture.TerminalCount - connection.Furniture.Unsupported.Count);
+        if (reports.Count == 0 && omitted == 0)
             return;
         ImGui.Spacing();
-        ImGui.TextColored(Bad, $"Not drawn on this client ({reports.Count})");
+        ImGui.TextColored(Bad, $"Warning · Not drawn on this client ({reports.Count + omitted})");
+        if (!ImGui.CollapsingHeader("Rendering details and retry")) return;
         foreach (var report in reports)
         {
             var color = report.Kind == LocalObjectReportKind.Retrying ? Waiting : Bad;
@@ -218,7 +225,8 @@ internal sealed class SceneHereTab
             ImGui.SameLine();
             ImGui.TextWrapped(report.Reason);
         }
-        if (!SceneHere.OffersRetry(reports))
+        if (omitted > 0) ImGui.TextDisabled($"{omitted} more furnishings could not be drawn.");
+        if (!connection.Furniture.HasFailure && !SceneHere.OffersRetry(reports))
             return;
         using (ImRaii.Disabled(!connection.Gizmo.View.CanEdit))
         {

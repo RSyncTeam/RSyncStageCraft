@@ -169,7 +169,7 @@ public sealed class FurnitureSupportResolverTests
     }
 
     [Fact]
-    public void AnythingButExactlyOneModelAtTheOriginIsReportedNotDrawnPartially()
+    public void InvalidModelsAndUnsupportedLayoutsAreNeverDrawnPartially()
     {
         var assets = new FakeFurnitureAssets();
         var rows = new List<FurnitureCatalogRow>();
@@ -199,7 +199,9 @@ public sealed class FurnitureSupportResolverTests
 
         Assert.Equal(FurnitureSupportStatus.Multipart, resolver.Resolve("furniture:indoor:1").Status);
         Assert.Equal(FurnitureSupportStatus.Multipart, resolver.Resolve("furniture:indoor:2").Status);
-        Assert.Equal(FurnitureSupportStatus.TransformedPart, resolver.Resolve("furniture:indoor:3").Status);
+        var transformed = resolver.Resolve("furniture:indoor:3");
+        Assert.Equal(FurnitureSupportStatus.Supported, transformed.Status);
+        Assert.Equal(new System.Numerics.Vector3(0, .5f, 0), Assert.Single(transformed.Parts).Offset);
         Assert.Equal(FurnitureSupportStatus.Multipart, resolver.Resolve("furniture:indoor:4").Status);
         Assert.Equal(FurnitureSupportStatus.ModelMissing, resolver.Resolve("furniture:indoor:5").Status);
         Assert.Equal(FurnitureSupportStatus.LayoutUnreadable, resolver.Resolve("furniture:indoor:6").Status);
@@ -209,9 +211,9 @@ public sealed class FurnitureSupportResolverTests
         Assert.Equal(FurnitureSupportStatus.InvalidIdentity, resolver.Resolve("chair").Status);
         Assert.Equal(FurnitureSupportStatus.InvalidIdentity, resolver.Resolve(null).Status);
         // The player text does not name the parts.
-        Assert.Equal("Has several parts (for example a built-in light); this version draws single-model items only.",
+        Assert.Equal("This layout contains parts RSC cannot draw together.",
             resolver.Resolve("furniture:indoor:1").Describe());
-        Assert.Equal("Has several parts (for example a built-in light); this version draws single-model items only.",
+        Assert.Equal("This layout contains parts RSC cannot draw together.",
             resolver.Resolve("furniture:indoor:2").Describe());
         // The parts found are still reported, in the log text.
         Assert.Equal("Multipart item: 2 Model", resolver.Resolve("furniture:indoor:1").DescribeForLog());
@@ -250,7 +252,7 @@ public sealed class FurnitureSupportResolverTests
         Assert.True(seat.IsSupported);
         Assert.Equal("BG, 2 ChairMarker, CollisionBox", seat.Layout);
         Assert.Equal(FurnitureSupportStatus.Multipart, light.Status);
-        Assert.Equal("Has several parts (for example a built-in light); this version draws single-model items only.",
+        Assert.Equal("This layout contains parts RSC cannot draw together.",
             light.Describe());
         Assert.Equal("Multipart item: BG, LayLight", light.DescribeForLog());
         Assert.Equal("BG, TargetMarker, LayLight", light.Layout);

@@ -199,4 +199,39 @@ public sealed class ObjectRowActionTests
         Assert.True(EditControls.TryTransform(history, c, RowAction.Redo, null, (target, origin) =>
             origin == EditOrigin.Redo && target.Position == new Vector3(7, 8, 9)));
     }
+
+    private sealed class LocalModel(bool present) : IFurnitureAssetReader
+    {
+        public bool FileExists(string gamePath) => present;
+        public IReadOnlyList<FurnitureLayoutInstance> ReadLayout(string gamePath) =>
+            [new(FurnitureLayoutInstanceKind.Model, FurnitureModelPaths.MainModel(FurnitureSource.Indoor, 1),
+                default, default, new(1, 1, 1))];
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task DuplicateWaitsForTheExactRowWithoutSelectingIt(bool supported) =>
+        // Keep polling on one owner thread and leave the pool available for the asset lookup.
+        Task.Factory.StartNew(() => CheckDuplicate(supported), CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private static void CheckDuplicate(bool supported)
+    {
+        var catalog = new FurnitureCatalog([new FurnitureCatalogRow(FurnitureSource.Indoor, 6000, 1, "Table")]);
+        using var browser = new FurnitureCatalogBrowser(new FurnitureSupportResolver(catalog, new LocalModel(supported)));
+        var item = (FurnitureState)Object(RscObjectKind.Furniture, Other);
+        Assert.Contains("Checking", FurnitureWindow.DuplicateBlock(item, browser, catalog));
+        Assert.Null(FurnitureWindow.DuplicateBlock(Object(RscObjectKind.Light, Other), browser, catalog));
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            browser.Poll(item.FurnitureIdentity, false);
+            return browser.Inspected(item.FurnitureIdentity) != null;
+        }, TimeSpan.FromSeconds(5)));
+        Assert.Equal(supported, FurnitureWindow.DuplicateBlock(item, browser, catalog) == null);
+        Assert.Null(browser.Selected);
+        Assert.Empty(browser.Rows);
+        Assert.Contains("cannot", FurnitureWindow.DuplicateBlock(
+            item with { FurnitureIdentity = "furniture:indoor:6001" }, browser, catalog));
+    }
 }

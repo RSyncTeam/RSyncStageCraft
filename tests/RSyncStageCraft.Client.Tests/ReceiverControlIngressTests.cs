@@ -657,6 +657,27 @@ public sealed class ReceiverControlIngressTests
         return bytes;
     }
 
+    [Fact]
+    public async Task SceneProtocol9RepliesNeverAdvanceStateOrAcknowledgeWatermarks()
+    {
+        await using var fixture = new Fixture();
+        await fixture.Connect();
+        var codec = new ObjectControlMessageCodec();
+        var remote = fixture.Binding.Remote;
+        foreach (var frame in SceneProtocol9Tests.Frames().Where(f => f.Payload is
+            PreviewClearCompleted or RestoreStatusCompleted or SceneOperationCompleted))
+        {
+            var header = frame.Envelope with { SessionId = remote.SessionId,
+                SessionGeneration = remote.SessionGeneration, ConnectionEpoch = remote.ConnectionEpoch };
+            Assert.True(codec.TryEncode(header, frame.Payload, out var bytes, out _));
+            var result = fixture.Ingress.Receive(fixture.Binding, bytes);
+            Assert.Equal(ReceiverControlReceiveStatus.Reply, result.Status);
+            Assert.Null(result.Event);
+            Assert.Null(result.Snapshot);
+            Assert.False(fixture.Runtime.Receiver.Events.IsInitializedForSession(fixture.Session));
+        }
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
         public Fixture(bool limitedWork = false)

@@ -43,7 +43,9 @@ internal sealed class FakeFurnitureAssets : IFurnitureAssetReader
 }
 
 /// <summary>Client-only objects for tests; a model loads after a number of checks.</summary>
-internal sealed class FakeFurnitureBackend : IFurnitureSceneBackend
+internal sealed class GroupSimulator : FakeFurnitureBackend, IFurniturePlanSimulator { }
+
+internal class FakeFurnitureBackend : IFurnitureSceneBackend
 {
     private nint next = 0x1000;
 
@@ -51,11 +53,18 @@ internal sealed class FakeFurnitureBackend : IFurnitureSceneBackend
     internal List<nint> Destroyed { get; } = new();
     internal int ChecksUntilLoaded { get; set; }
     internal bool FailCreate { get; set; }
+    internal int FailCreateAt { get; set; }
+    internal int ThrowCreateAt { get; set; }
+    internal int ThrowTransformAt { get; set; }
+    internal int ThrowShowAt { get; set; }
+    internal int ThrowDestroyAt { get; set; }
     internal int Created { get; private set; }
 
     public nint Create(string modelPath)
     {
-        if (FailCreate)
+        if (Created + 1 == ThrowCreateAt)
+            throw new InvalidOperationException("simulated create fault");
+        if (FailCreate || Created + 1 == FailCreateAt)
             return 0;
         Created++;
         var instance = next;
@@ -81,9 +90,9 @@ internal sealed class FakeFurnitureBackend : IFurnitureSceneBackend
     internal bool ThrowOnTransform { get; set; }
     internal int TransformFaults { get; private set; }
 
-    public void SetTransform(nint instance, Vector3 position, Quaternion rotation, bool loaded)
+    public void SetTransform(nint instance, Vector3 position, Quaternion rotation, Vector3 scale, bool loaded)
     {
-        if (ThrowOnTransform)
+        if (ThrowOnTransform || TransformWrites + 1 == ThrowTransformAt)
         {
             TransformFaults++;
             throw new InvalidOperationException("simulated native transform fault");
@@ -95,6 +104,7 @@ internal sealed class FakeFurnitureBackend : IFurnitureSceneBackend
         var live = Live[instance];
         live.Position = position;
         live.Rotation = rotation;
+        live.Scale = scale;
     }
 
     internal int Shows { get; private set; }
@@ -103,6 +113,8 @@ internal sealed class FakeFurnitureBackend : IFurnitureSceneBackend
     {
         var live = Live[instance];
         Assert.True(live.Loaded, "An instance was shown before its model loaded.");
+        if (Shows + 1 == ThrowShowAt)
+            throw new InvalidOperationException("simulated show fault");
         Shows++;
         live.Shown = true;
     }
@@ -129,6 +141,8 @@ internal sealed class FakeFurnitureBackend : IFurnitureSceneBackend
     {
         Assert.True(Live.Remove(instance), "Destroyed an instance that was not live.");
         Destroyed.Add(instance);
+        if (Destroyed.Count == ThrowDestroyAt)
+            throw new InvalidOperationException("simulated destroy fault");
     }
 
     internal sealed class Instance(string modelPath)
@@ -137,6 +151,7 @@ internal sealed class FakeFurnitureBackend : IFurnitureSceneBackend
         internal int ChecksLeft { get; set; }
         internal Vector3 Position { get; set; }
         internal Quaternion Rotation { get; set; }
+        internal Vector3 Scale { get; set; }
         internal bool Shown { get; set; }
         internal bool Loaded { get; set; }
         internal int StainChecks { get; set; }

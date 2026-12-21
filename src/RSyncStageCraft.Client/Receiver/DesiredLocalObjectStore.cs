@@ -12,6 +12,57 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
     private readonly object gate = new();
     private readonly ReceiverApplyAuthority authority;
     private readonly int maximumObjects;
+    private readonly HashSet<RscObjectId> completedIds = [];
+    // Never reissue an old callback token, even if a later create reuses an ID.
+    private ApplyGeneration initialGeneration = new(1);
+
+    // Without a game host, never-spawned items cannot reach an apply worker.
+    // Between pumps an empty ledger and an inactive mailbox prove there is
+    // no runtime release to perform. Leave all ownership-bearing work intact.
+    internal void CompleteUnowned(ReceiverSessionKey session, int maximum,
+        Func<DesiredLocalObjectRemoval, bool> cancelIdle)
+    {
+        lock (gate)
+        {
+            if (removals.Count == 0) return;
+            foreach (var removal in removals.Values
+                .Where(r => r.Session == session && !r.Completed && cancelIdle(r))
+                .Take(maximum).ToArray())
+            {
+                completedIds.Add(removal.ObjectId);
+                removals[removal.ObjectId] = removal with { Completed = true };
+            }
+        }
+    }
+
+    internal bool NeedsRemovalCapacity(int incoming)
+    {
+        lock (gate)
+            return incoming > 0 && states.Count + incoming <= maximumObjects &&
+                states.Count + removals.Count + incoming > maximumObjects;
+    }
+
+    // Called under session authority and event serialization between worker batches.
+    internal void RetireCompleted(ReceiverSessionKey session, int maximum, Func<RscObjectId, bool> idle)
+    {
+        lock (gate)
+        {
+            if (completedIds.Count == 0) return;
+            foreach (var id in completedIds.Where(idle).Take(maximum).ToArray())
+            {
+                var removal = removals[id];
+                if (removal.Session != session || !removal.Completed) continue;
+                if (removal.ApplyGeneration.Value >= initialGeneration.Value)
+                {
+                    if (!removal.ApplyGeneration.TryAdvance(out var next)) continue;
+                    initialGeneration = next;
+                }
+                completedIds.Remove(id);
+                removals.Remove(id);
+                RemoveSessionObjectUnsafe(session, id);
+            }
+        }
+    }
     private readonly Dictionary<RscObjectId, DesiredLocalObjectState> states = new();
     private readonly Dictionary<RscObjectId, DesiredLocalObjectRemoval> removals = new();
     private readonly Dictionary<ReceiverSessionKey, HashSet<RscObjectId>> sessionObjects = new();
@@ -213,6 +264,7 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
                         return false;
                     }
 
+                    completedIds.Add(token.ObjectId);
                     removals[token.ObjectId] = removal with { Completed = true };
                     return true;
                 }
@@ -282,6 +334,7 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
             if (!sessionObjects.TryGetValue(session, out var objectIds))
                 return 0;
 
+            displayStates = null;
             var selected = objectIds.Take(maximumEntries).ToArray();
             var removed = 0;
             foreach (var objectId in selected)
@@ -293,6 +346,7 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
                 var removedTombstone = removals.TryGetValue(objectId, out var removal) &&
                     removal.Session == session &&
                     removals.Remove(objectId);
+                if (removedTombstone) completedIds.Remove(objectId);
                 if (removedState || removedTombstone)
                     removed++;
             }
@@ -315,16 +369,32 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
         }
     }
 
-    /// <summary>The desired (not removed) states of the session, for display.</summary>
+    // Display reads use the existing store lock, never the apply authority.
+    // Only one immutable snapshot is retained. Writers invalidate it under gate.
+    private ReceiverSessionKey displaySession;
+    private IReadOnlyList<AuthoritativeObjectState>? displayStates;
+
+    internal AuthoritativeObjectState? GetDisplayState(ReceiverSessionKey session, RscObjectId id)
+    {
+        lock (gate)
+            return states.TryGetValue(id, out var entry) && entry.Session == session ? entry.State : null;
+    }
+
     internal IReadOnlyList<AuthoritativeObjectState> GetSessionStates(ReceiverSessionKey session)
     {
         lock (gate)
         {
-            return sessionObjects.TryGetValue(session, out var ids)
-                ? ids.Select(id => states.TryGetValue(id, out var value) && value.Session == session ? value.State : null)
-                    .OfType<AuthoritativeObjectState>()
-                    .ToArray()
-                : [];
+            if (displayStates is not null && session == displaySession)
+                return displayStates;
+            if (!sessionObjects.TryGetValue(session, out var ids))
+                return Array.Empty<AuthoritativeObjectState>();
+
+            var snapshot = new List<AuthoritativeObjectState>(ids.Count);
+            foreach (var id in ids)
+                if (states.TryGetValue(id, out var value) && value.Session == session)
+                    snapshot.Add(value.State);
+            displaySession = session;
+            return displayStates = snapshot.AsReadOnly();
         }
     }
 
@@ -346,6 +416,7 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
                 if (removed.Session == session)
                     return new(DesiredLocalObjectAdvanceStatus.StaleRevision, null);
 
+                completedIds.Remove(state.ObjectId);
                 removals.Remove(state.ObjectId);
                 RemoveSessionObjectUnsafe(removed.Session, removed.ObjectId);
             }
@@ -359,7 +430,8 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
                     session,
                     state,
                     fingerprint,
-                    new ApplyGeneration(1));
+                    initialGeneration);
+                displayStates = null;
                 states.Add(state.ObjectId, added);
                 AddSessionObjectUnsafe(session, state.ObjectId);
                 return new(DesiredLocalObjectAdvanceStatus.Advanced, added);
@@ -372,7 +444,8 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
                     session,
                     state,
                     fingerprint,
-                    new ApplyGeneration(1));
+                    initialGeneration);
+                displayStates = null;
                 states[state.ObjectId] = replacement;
                 AddSessionObjectUnsafe(session, state.ObjectId);
                 return new(DesiredLocalObjectAdvanceStatus.Advanced, replacement);
@@ -390,6 +463,7 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
             if (string.Equals(fingerprint, current.Fingerprint, StringComparison.Ordinal))
             {
                 var revisionOnly = current with { State = state };
+                displayStates = null;
                 states[state.ObjectId] = revisionOnly;
                 return new(DesiredLocalObjectAdvanceStatus.RevisionAdvanced, revisionOnly);
             }
@@ -401,6 +475,7 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
                 state,
                 fingerprint,
                 nextGeneration);
+            displayStates = null;
             states[state.ObjectId] = advanced;
             return new(DesiredLocalObjectAdvanceStatus.Advanced, advanced);
         }
@@ -420,8 +495,9 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
                     var replacement = new DesiredLocalObjectRemoval(
                         session,
                         tombstone,
-                        new ApplyGeneration(1),
+                        initialGeneration,
                         Completed: false);
+                    completedIds.Remove(tombstone.ObjectId);
                     removals[tombstone.ObjectId] = replacement;
                     AddSessionObjectUnsafe(session, tombstone.ObjectId);
                     return new(DesiredLocalObjectRemovalStatus.Advanced, replacement);
@@ -440,6 +516,7 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
                     tombstone,
                     nextGeneration,
                     Completed: false);
+                completedIds.Remove(tombstone.ObjectId);
                 removals[tombstone.ObjectId] = advanced;
                 return new(DesiredLocalObjectRemovalStatus.Advanced, advanced);
             }
@@ -454,13 +531,14 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
                     return new(DesiredLocalObjectRemovalStatus.StaleRevision, null);
                 }
 
-                var nextGeneration = new ApplyGeneration(1);
+                var nextGeneration = initialGeneration;
                 if (currentState.Session == session &&
                     !currentState.ApplyGeneration.TryAdvance(out nextGeneration))
                 {
                     return new(DesiredLocalObjectRemovalStatus.GenerationExhausted, null);
                 }
 
+                displayStates = null;
                 states.Remove(tombstone.ObjectId);
                 RemoveSessionObjectUnsafe(currentState.Session, currentState.ObjectId);
                 var removed = new DesiredLocalObjectRemoval(
@@ -479,11 +557,50 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
             var added = new DesiredLocalObjectRemoval(
                 session,
                 tombstone,
-                new ApplyGeneration(1),
+                initialGeneration,
                 Completed: false);
             removals.Add(tombstone.ObjectId, added);
             AddSessionObjectUnsafe(session, tombstone.ObjectId);
             return new(DesiredLocalObjectRemovalStatus.Advanced, added);
+        }
+    }
+
+    // Caller holds apply authority. Validate the entire delta against one view,
+    // then reuse snapshot generation planning without replacing unrelated IDs.
+    internal bool ApplyTransaction(ReceiverSessionKey session, DesiredLocalObjectSnapshotState[] added,
+        IReadOnlyList<ObjectTombstone> deleted, int humanCount)
+    {
+        lock (gate)
+        {
+            if (states.Count + removals.Count + added.Length + humanCount > ProtocolLimits.MaximumObjectsPerSnapshot)
+                return false;
+            var ids = new HashSet<RscObjectId>();
+            foreach (var item in added)
+                if (!ids.Add(item.State.ObjectId) || states.ContainsKey(item.State.ObjectId) ||
+                    removals.ContainsKey(item.State.ObjectId))
+                    return false;
+
+            AuthoritativeObjectState? first = null;
+            RscUserId? creator = null;
+            foreach (var entry in deleted)
+            {
+                if (!ids.Add(entry.ObjectId) || !states.TryGetValue(entry.ObjectId, out var current) ||
+                    current.Session != session || current.State.Kind != entry.Kind ||
+                    current.AuthoritativeRevision.Value != entry.DeletionRevision.Value - 1)
+                    return false;
+                var owner = current.State switch
+                {
+                    FurnitureState f => f.CreatorId,
+                    LightState l => l.CreatorId,
+                    _ => default,
+                };
+                first ??= current.State;
+                if (!owner.IsValid || (creator ??= owner) != owner || first.Location != current.State.Location ||
+                    first.SceneId != current.State.SceneId)
+                    return false;
+            }
+            return ApplySnapshotUnsafe(session, added, deleted, ids, commit: true, transaction: true)
+                .Status == DesiredLocalObjectSnapshotStatus.Applied;
         }
     }
 
@@ -492,11 +609,12 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
         IReadOnlyList<DesiredLocalObjectSnapshotState> objectStates,
         IReadOnlyList<ObjectTombstone> objectTombstones,
         HashSet<RscObjectId> incomingIdentities,
-        bool commit)
+        bool commit,
+        bool transaction = false)
     {
         lock (gate)
         {
-            if (sessionObjects.TryGetValue(session, out var currentSessionObjects) &&
+            if (!transaction && sessionObjects.TryGetValue(session, out var currentSessionObjects) &&
                 currentSessionObjects.Any(objectId => !incomingIdentities.Contains(objectId)))
             {
                 return FailedSnapshot(DesiredLocalObjectSnapshotStatus.IncompleteSnapshot);
@@ -567,7 +685,7 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
                         session,
                         incoming.State,
                         incoming.Fingerprint,
-                        new ApplyGeneration(1)));
+                        initialGeneration));
             }
 
             foreach (var tombstone in objectTombstones)
@@ -623,7 +741,7 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
                     new DesiredLocalObjectRemoval(
                         session,
                         tombstone,
-                        new ApplyGeneration(1),
+                        initialGeneration,
                         Completed: false));
             }
 
@@ -636,10 +754,12 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
             if (!commit)
                 return new(DesiredLocalObjectSnapshotStatus.Applied, work);
 
+            displayStates = null;
             foreach (var objectId in incomingIdentities)
             {
                 if (states.Remove(objectId, out var oldState))
                     RemoveSessionObjectUnsafe(oldState.Session, objectId);
+                completedIds.Remove(objectId);
                 if (removals.Remove(objectId, out var oldRemoval))
                     RemoveSessionObjectUnsafe(oldRemoval.Session, objectId);
             }

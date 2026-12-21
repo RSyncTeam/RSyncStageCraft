@@ -105,6 +105,12 @@ public sealed class LocalObjectApplyRetryQueue
         this.maximumObjects = maximumObjects;
     }
 
+    internal bool Tracks(ReceiverSessionKey session, RscObjectId id)
+    {
+        lock (gate)
+            return entries.ContainsKey(new(session, id));
+    }
+
     public int Count
     {
         get

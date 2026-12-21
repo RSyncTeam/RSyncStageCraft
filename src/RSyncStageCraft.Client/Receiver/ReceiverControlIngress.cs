@@ -200,10 +200,11 @@ public sealed class ReceiverControlIngress : IReceiverActorSessionRuntime
     public ReceiverControlReceiveResult Receive(ReceiverControlBinding? source, ReadOnlyMemory<byte> utf8Json) =>
         Receive(source, utf8Json, decoded: null);
 
-    private ReceiverControlReceiveResult Receive(
+    internal ReceiverControlReceiveResult Receive(
         ReceiverControlBinding? source,
         ReadOnlyMemory<byte> utf8Json,
-        ObjectControlMessage? decoded)
+        ObjectControlMessage? decoded,
+        Func<SessionMessageEnvelope, ServerSequence, bool>? permitsTransaction = null)
     {
         if (source is null)
             return new(ReceiverControlReceiveStatus.InactiveBinding);
@@ -240,6 +241,9 @@ public sealed class ReceiverControlIngress : IReceiverActorSessionRuntime
             // the apply-authority commit fence. If disconnect wins after this
             // admission, it either waits for that bounded commit or rejects it
             // as stale before ordered session cleanup can converge.
+            if (message!.Payload is SceneTransaction tx &&
+                permitsTransaction?.Invoke(message.Envelope, tx.Sequence) != true)
+                return new(ReceiverControlReceiveStatus.InvalidMessage);
             return Dispatch(source, message!) with { Message = message };
         }
         finally
@@ -365,6 +369,9 @@ public sealed class ReceiverControlIngress : IReceiverActorSessionRuntime
                 if (update.Accepted)
                     OwnerNames.Observe(updated);
                 return new(Status(update.Accepted)) { Event = update };
+            case SceneTransaction transaction:
+                var applied = receiver.Events.AcceptTransaction(session, transaction);
+                return new(Status(applied.Accepted)) { Event = applied };
             case ObjectDeletedMessage deleted:
                 var delete = receiver.AcceptDeleted(session, deleted);
                 return new(Status(delete.Accepted)) { Event = delete };
@@ -372,6 +379,9 @@ public sealed class ReceiverControlIngress : IReceiverActorSessionRuntime
             case ObjectEventBatchCompletion:
             case SceneSaveCompletion:
             case SceneReadCompletion:
+            case PreviewClearCompleted:
+            case RestoreStatusCompleted:
+            case SceneOperationCompleted:
             case ObjectMutationCompletion:
             case ObjectSnapshotCompletion:
                 // Correlated replies belong to the request registry, not to

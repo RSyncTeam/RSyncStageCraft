@@ -871,6 +871,133 @@ public sealed class FurnitureGizmoTests
         Assert.True(fixture.Gizmo.View.CanEdit);
     }
 
+    [Theory]
+    [InlineData("match")]
+    [InlineData("conflict")]
+    [InlineData("session")]
+    [InlineData("selection")]
+    [InlineData("reject")]
+    public void BuildingPasteRequiresMatchingEventBeforeDye(string scenario)
+    {
+        var f = new Fixture();
+        var (item, _) = f.Spawn(new(0, 0, 0));
+        var next = new Vector3State(2, 0, 0);
+        f.Gizmo.Select(item.ObjectId);
+        Assert.True(f.Gizmo.ApplyTransform(item, new(2, 0, 0), Quaternion.Identity, stainAfterTransform: 5));
+        f.Gizmo.Pump();
+        if (scenario == "reject")
+            f.Reject(ProtocolRejectReason.StaleRevision);
+        else
+            f.Accept(item, next);
+        f.Gizmo.Pump();
+        Assert.Single(f.Sent);
+        if (scenario == "selection")
+            f.Gizmo.Select(null);
+        if (scenario == "session")
+            f.Serial++;
+        f.Current = item with { Position = next, Revision = new(scenario == "conflict" ? 3 : 2) };
+        f.ApplyAuthoritative(item, next);
+        f.Gizmo.Pump();
+        f.Gizmo.Pump();
+        if (scenario != "match")
+        {
+            Assert.Single(f.Sent);
+            return;
+        }
+        Assert.Equal(2, f.Sent.Count);
+        var update = Assert.IsType<UpdateObjectRequest>(f.Sent[1]);
+        Assert.Equal(new ObjectRevision(2), update.BaseRevision);
+        Assert.Equal(new FurnitureStainPatch(5), update.Patch);
+    }
+
+    [Theory]
+    [InlineData(ServerCommandStatus.Rejected, false)]
+    [InlineData(ServerCommandStatus.Busy, false)]
+    [InlineData(ServerCommandStatus.NotConnected, true)]
+    [InlineData(ServerCommandStatus.Cancelled, true)]
+    public void BuildingPartialPasteWarnsOnlyAfterConfirmedTransform(ServerCommandStatus status, bool unknown)
+    {
+        var f = new Fixture();
+        var (item, _) = f.Spawn(new(0, 0, 0));
+        var next = new Vector3State(2, 0, 0);
+        f.Gizmo.Select(item.ObjectId);
+        Assert.True(f.Gizmo.ApplyTransform(item, new(2, 0, 0), Quaternion.Identity, stainAfterTransform: 5));
+        f.Gizmo.Pump();
+        f.Accept(item, next);
+        f.Current = item with { Position = next, Revision = new(2) };
+        f.ApplyAuthoritative(item, next);
+        f.Gizmo.Pump();
+        Assert.Equal(2, f.Sent.Count);
+        f.Reply(new ServerCommandResult(status));
+        f.Gizmo.Pump();
+        Assert.Contains("was saved", f.Gizmo.View.Message);
+        Assert.Contains(unknown ? "unknown" : "Dye was not applied", f.Gizmo.View.Message);
+        Assert.True(f.Gizmo.View.CanEdit);
+        f.Gizmo.Select(new RscObjectId(Guid.NewGuid()));
+        Assert.Null(f.Gizmo.View.Message);
+        f.Gizmo.Select(item.ObjectId);
+        Assert.True(f.Gizmo.ApplyStain(f.Current, 5));
+        f.Reject(ProtocolRejectReason.StaleRevision);
+        f.Gizmo.Pump();
+        Assert.DoesNotContain("partially", f.Gizmo.View.Message);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void CancelledFollowUpNeverReplaysAndOnlyWarnsOnTheOriginalConfirmedTarget(bool accepted, bool returnEarly)
+    {
+        var f = new Fixture();
+        var (item, _) = f.Spawn(new(0, 0, 0));
+        var next = new Vector3State(2, 0, 0);
+        f.Gizmo.Select(item.ObjectId);
+        Assert.True(f.Gizmo.ApplyTransform(item, new(2, 0, 0), Quaternion.Identity, stainAfterTransform: 5));
+        f.Gizmo.Pump();
+        if (accepted) f.Accept(item, next);
+        else f.Reject(ProtocolRejectReason.StaleRevision);
+        f.Gizmo.Select(new RscObjectId(Guid.NewGuid()));
+        if (returnEarly) f.Gizmo.Select(item.ObjectId);
+        if (accepted)
+        {
+            f.Current = item with { Position = next, Revision = new(2) };
+            f.ApplyAuthoritative(item, next);
+        }
+        f.Gizmo.Pump();
+        if (!returnEarly) Assert.Null(f.Gizmo.View.Message);
+        f.Gizmo.Select(item.ObjectId);
+        f.Gizmo.Pump();
+        Assert.Single(f.Sent);
+        if (accepted) Assert.Contains("Dye was not applied", f.Gizmo.View.Message);
+        else Assert.DoesNotContain("partially", f.Gizmo.View.Message);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public void QueuedPlacementCannotCrossSessionOrGeneration(bool typed, bool zoneChange)
+    {
+        var f = new Fixture();
+        var (item, _) = f.Spawn(new(0, 0, 0));
+        f.Gizmo.Select(item.ObjectId);
+        if (typed)
+            Assert.True(f.Gizmo.ApplyTransform(item, new(2, 0, 0), Quaternion.Identity, stainAfterTransform: 5));
+        else
+        {
+            f.Gizmo.BeginDrag(item);
+            f.Gizmo.Drag(new(2, 0, 0), Quaternion.Identity);
+            f.Gizmo.EndDrag();
+        }
+        if (zoneChange) f.SceneGeneration++;
+        else f.Serial++;
+        f.Gizmo.Pump();
+        Assert.Empty(f.Sent);
+        Assert.True(f.Gizmo.View.CanEdit);
+        Assert.Null(f.Gizmo.View.PreviewPosition);
+    }
+
     private sealed class Fixture
     {
         private TaskCompletionSource<ServerCommandResult> reply;
@@ -888,7 +1015,7 @@ public sealed class FurnitureGizmoTests
                 reply = new TaskCompletionSource<ServerCommandResult>();
                 return reply.Task;
             });
-            Gizmo = new FurnitureGizmoController(Host, Editor, () => Serial);
+            Gizmo = new FurnitureGizmoController(Host, Editor, () => Serial, _ => Current, () => SceneGeneration);
         }
 
         internal int ChecksUntilLoaded
@@ -902,7 +1029,9 @@ public sealed class FurnitureGizmoTests
         internal FurnitureGizmoController Gizmo { get; }
         internal List<object> Sent { get; } = new();
         internal Dictionary<RscObjectId, LocalObjectInstanceHandle> Handles { get; } = new();
+        internal FurnitureState? Current { get; set; }
         internal long Serial { get; set; } = 1;
+        internal long SceneGeneration { get; set; }
 
         internal (FurnitureState State, LocalObjectInstanceHandle Handle) Spawn(Vector3State position)
         {

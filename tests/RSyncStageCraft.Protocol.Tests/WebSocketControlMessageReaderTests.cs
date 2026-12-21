@@ -8,6 +8,45 @@ namespace RSyncStageCraft.Tests;
 
 public sealed class WebSocketControlMessageReaderTests
 {
+    [Fact]
+    public async Task NoProgressDoesNotEarnExtraReads()
+    {
+        using var socket = new ScriptedSocket();
+        for (int i = 0; i < 4096; i++) socket.Add([], end: false);
+        var reader = new WebSocketControlMessageReader(socket);
+        var result = await reader.ReadAsync();
+        Assert.Equal(WebSocketControlReadStatus.SegmentLimitExceeded, result.Status);
+        await AssertTerminal(reader, socket, result);
+    }
+
+    [Theory]
+    [InlineData(8192, -1)]
+    [InlineData(16383, 0)]
+    [InlineData(4096, 1)]
+    [InlineData(1024, 0)]
+    [InlineData(1024, 1)]
+    public async Task FragmentedBoundaryHonorsByteLimit(int chunk, int delta)
+    {
+        using var socket = new ScriptedSocket();
+        int size = ProtocolLimits.MaximumControlMessageBytes + delta;
+        var part = new byte[chunk];
+        for (int remaining = size; remaining > 0; remaining -= chunk)
+            socket.Add(remaining >= chunk ? part : part[..remaining], end: remaining <= chunk && delta != 0);
+        if (delta == 0) socket.Add([], end: true);
+        var reader = new WebSocketControlMessageReader(socket);
+        var result = await reader.ReadAsync();
+        if (delta > 0)
+        {
+            Assert.Equal(WebSocketControlReadStatus.MessageTooLarge, result.Status);
+            await AssertTerminal(reader, socket, result);
+        }
+        else
+        {
+            Assert.True(result.Received);
+            Assert.Equal(size, result.Payload.Length);
+        }
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(7)]

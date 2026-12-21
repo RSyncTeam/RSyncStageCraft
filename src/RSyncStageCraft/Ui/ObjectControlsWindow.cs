@@ -29,6 +29,7 @@ internal sealed class ObjectControlsWindow : Window
     private const ImGuiWindowFlags BaseFlags =
         ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoCollapse;
 
+    private readonly ObjectPanelHeight height = new();
     private readonly PluginConnection connection;
     private readonly SelectionCoordinator selection;
     private readonly ActorWindow actors;
@@ -137,6 +138,8 @@ internal sealed class ObjectControlsWindow : Window
             }
             var human = selection.SelectedIsHuman;
             var state = selectedState;
+            var current = selection.Changes;
+            DrawHeightGrip();
             DrawIdentity(target, human, state);
             if (placement.OffScreen)
                 ImGui.TextDisabled(OffScreenText);
@@ -145,6 +148,8 @@ internal sealed class ObjectControlsWindow : Window
                 actors.DrawSelectedHere();
             else
                 furniture.DrawSelectedHere();
+            // Cursor position already includes scrolling. Measure after all optional building rows.
+            height.Measure(current, ImGui.GetCursorPos().Y + ImGui.GetStyle().WindowPadding.Y, ImGuiHelpers.GlobalScale);
         }
         finally
         {
@@ -234,7 +239,7 @@ internal sealed class ObjectControlsWindow : Window
             case FurnitureState item:
             {
                 var dot = ActorStatusDots.ForNonHuman(connection.Objects.IsDrawn(item.ObjectId),
-                    ActorStatusDots.ReportFor(connection.Objects.Unsupported, item.ObjectId), null);
+                    connection.Furniture.ReportFor(item), null);
                 ActorStatusDots.Draw(dot, ImGui.GetTextLineHeight());
                 Heading($"Furnishing · {selectedName} · {SceneOwnership.ForShared(item.CreatorId, self)}");
                 ActorStatusDots.DrawReason(dot);
@@ -296,7 +301,34 @@ internal sealed class ObjectControlsWindow : Window
 
     /// <summary>Screen pixels for both the placement model and the input claim.</summary>
     private Vector2 PlacementSize() =>
-        ObjectPanel.Size(selectedState?.Kind, ImGuiHelpers.GlobalScale, ImGui.GetMainViewport().Size);
+        height.Size(selection.Changes, selectedState?.Kind, ImGuiHelpers.GlobalScale,
+            ImGui.GetMainViewport().Size, placement.Last?.Y - ImGui.GetMainViewport().Pos.Y);
+
+    // Keep native corner resizing disabled. Changes are applied in the next pre-pass so
+    // the overlay and window always use the same rectangle.
+    private void DrawHeightGrip()
+    {
+        var scale = ImGuiHelpers.GlobalScale;
+        var start = ImGui.GetCursorScreenPos();
+        var size = new Vector2(Math.Max(1, ImGui.GetContentRegionAvail().X), 10 * scale);
+        ImGui.InvisibleButton("##controls-height", size);
+        var middle = start + size / 2;
+        var line = new Vector2(Math.Min(26 * scale, size.X / 2), 0);
+        ImGui.GetWindowDrawList().AddLine(middle - line, middle + line,
+            ImGui.GetColorU32(ImGui.IsItemHovered() ? ImGuiCol.Text : ImGuiCol.TextDisabled), 2 * scale);
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeNs);
+            ImGui.SetTooltip("Drag vertically to resize. Double-click for automatic height.");
+            if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
+            {
+                height.Automatic();
+                return;
+            }
+        }
+        if (ImGui.IsItemActive() && ImGui.IsMouseDragging(ImGuiMouseButton.Left))
+            height.Resize(ImGui.GetWindowSize().Y + ImGui.GetIO().MouseDelta.Y, scale, ImGui.GetMainViewport().Size.Y);
+    }
 
     private bool Held()
     {
@@ -355,8 +387,7 @@ internal sealed class ObjectControlsWindow : Window
         };
     }
 
-    private AuthoritativeObjectState? StateOf(RscObjectId target) => connection.Runtime.DesiredLocalObjects()
-        .FirstOrDefault(state => state.ObjectId == target && state is FurnitureState or LightState or ActorState);
+    private AuthoritativeObjectState? StateOf(RscObjectId target) => connection.Runtime.DesiredLocalObject(target);
 }
 
 internal static class ObjectControlsPlaceholder

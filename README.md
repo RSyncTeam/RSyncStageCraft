@@ -6,7 +6,10 @@ and appearance copies. Every change goes through a server, which holds the
 authoritative state; each client draws that state locally and sends nothing to
 the game server.
 
-The plugin requires an operator-provided compatible server address. A new
+Type `/rsc` to open the main window or bring it to the front. This works
+offline and leaves your connection settings unchanged.
+
+Sharing requires an operator-provided compatible server address. A new
 install has no server address set; enter the one you were given in
 **Settings → Connection**, then select **Save connection**.
 

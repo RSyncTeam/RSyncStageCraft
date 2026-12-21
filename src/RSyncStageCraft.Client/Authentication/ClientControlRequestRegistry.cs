@@ -15,6 +15,7 @@ public readonly record struct ClientControlRequestLimits(int MaximumPending, int
 public enum ClientControlRequestKind
 {
     CreateObject, UpdateObject, DeleteObject, Snapshot, Events, SaveScene, ReadScene,
+    PreviewClear, CommitClear, GetRestoreStatus, CommitRestore, ImportLayout,
 }
 
 public enum ClientControlRequestRegistrationStatus
@@ -63,7 +64,8 @@ public sealed class ClientControlRequestReceipt
     internal ClientControlRequestReceipt(Guid requestId, ClientControlRequestKind kind,
         RscSceneId? sceneId, ReceiverControlBinding binding, long generation,
         ClientObjectEventRequestMetadata? eventRequest = null,
-        ClientObjectMutationRequestMetadata? mutationRequest = null)
+        ClientObjectMutationRequestMetadata? mutationRequest = null,
+        SceneOperationIdentity? sceneOperation = null)
     {
         RequestId = requestId;
         Kind = kind;
@@ -73,6 +75,7 @@ public sealed class ClientControlRequestReceipt
         Generation = generation;
         EventRequest = eventRequest;
         MutationRequest = mutationRequest;
+        SceneOperation = sceneOperation;
     }
 
     public Guid RequestId { get; }
@@ -83,6 +86,7 @@ public sealed class ClientControlRequestReceipt
     public long Generation { get; }
     public ClientObjectEventRequestMetadata? EventRequest { get; }
     public ClientObjectMutationRequestMetadata? MutationRequest { get; }
+    public SceneOperationIdentity? SceneOperation { get; }
 }
 
 public readonly record struct ClientControlRequestSnapshot(
@@ -124,7 +128,8 @@ internal sealed class ClientControlRequestRegistry
     internal ClientControlRequestRegistration Register(Guid requestId,
         ClientControlRequestKind kind, RscSceneId? sceneId,
         ClientObjectEventRequestMetadata? eventRequest = null,
-        ClientObjectMutationRequestMetadata? mutationRequest = null)
+        ClientObjectMutationRequestMetadata? mutationRequest = null,
+        SceneOperationIdentity? sceneOperation = null)
     {
         lock (gate)
         {
@@ -132,6 +137,8 @@ internal sealed class ClientControlRequestRegistry
             if (requestId == Guid.Empty || !Enum.IsDefined(kind) ||
                 (kind is ClientControlRequestKind.SaveScene or ClientControlRequestKind.ReadScene
                     ? sceneId?.IsValid != true : sceneId is not null) ||
+                (kind is ClientControlRequestKind.CommitClear or ClientControlRequestKind.CommitRestore or ClientControlRequestKind.ImportLayout
+                    ? sceneOperation?.IsValid != true : sceneOperation is not null) ||
                 (kind == ClientControlRequestKind.Events ? eventRequest?.IsValid != true : eventRequest is not null) ||
                 (kind is ClientControlRequestKind.CreateObject or ClientControlRequestKind.UpdateObject or ClientControlRequestKind.DeleteObject
                     ? mutationRequest?.IsValidFor(kind) != true : mutationRequest is not null))
@@ -142,7 +149,7 @@ internal sealed class ClientControlRequestRegistry
                 return new(ClientControlRequestRegistrationStatus.PendingCapacityExceeded);
             if (identifiers.Count >= limits.MaximumRetainedIds)
                 return new(ClientControlRequestRegistrationStatus.RequestBudgetExhausted);
-            var receipt = new ClientControlRequestReceipt(requestId, kind, sceneId, binding, ++generation, eventRequest, mutationRequest);
+            var receipt = new ClientControlRequestReceipt(requestId, kind, sceneId, binding, ++generation, eventRequest, mutationRequest, sceneOperation);
             identifiers.Add(requestId);
             pending.Add(requestId, new(receipt));
             return new(ClientControlRequestRegistrationStatus.Registered, receipt);
@@ -211,6 +218,17 @@ internal sealed class ClientControlRequestRegistry
         }
     }
 
+    internal bool CanObserveTransaction(ReceiverControlBinding source, SessionMessageEnvelope header,
+        ServerSequence sequence)
+    {
+        lock (gate)
+            return !retired && ReferenceEquals(binding, source) &&
+                pending.TryGetValue(header.MessageId, out var retained) && EnvelopeMatches(header, retained.Receipt) &&
+                retained.Receipt.Kind == ClientControlRequestKind.Events && !retained.BatchFailed &&
+                retained.Receipt.EventRequest is { } request && retained.ObservedEvents < request.MaximumEvents &&
+                sequence.Value - 1 == retained.DeliveredThrough.Value;
+    }
+
     private bool EnvelopeMatches(SessionMessageEnvelope envelope, ClientControlRequestReceipt receipt) =>
         envelope.SessionId == binding.Remote.SessionId && envelope.SessionGeneration == binding.Remote.SessionGeneration &&
         envelope.ConnectionEpoch == binding.Remote.ConnectionEpoch && envelope.MessageId == receipt.RequestId;
@@ -256,6 +274,23 @@ internal sealed class ClientControlRequestRegistry
 
             switch (frame.Payload)
             {
+                case PreviewClearCompleted:
+                    if (receipt.Kind != ClientControlRequestKind.PreviewClear) return new(ClientControlResponseStatus.WrongResponse);
+                    break;
+                case RestoreStatusCompleted:
+                    if (receipt.Kind != ClientControlRequestKind.GetRestoreStatus) return new(ClientControlResponseStatus.WrongResponse);
+                    break;
+                case SceneOperationCompleted result:
+                    var expected = receipt.Kind switch
+                    {
+                        ClientControlRequestKind.CommitClear => SceneOperationKind.Clear,
+                        ClientControlRequestKind.CommitRestore => SceneOperationKind.Restore,
+                        ClientControlRequestKind.ImportLayout => SceneOperationKind.ImportLayout,
+                        _ => (SceneOperationKind?)null,
+                    };
+                    if (result.Operation != receipt.SceneOperation || result.OperationKind != expected)
+                        return new(ClientControlResponseStatus.WrongResponse);
+                    break;
                 case ObjectMutationCompletion mutation:
                     var match = MatchMutation(receipt, mutation);
                     if (match != ClientControlResponseStatus.Completed) return new(match);

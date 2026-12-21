@@ -220,18 +220,16 @@ public sealed class ReleaseDebugSeparationTests
         Assert.DoesNotContain(Plugin.TypeNames, name => name.Contains("HumanPuppet", StringComparison.Ordinal));
         foreach (var command in new[] { "/rsct31", "/rschv1", "/rschv2", "/rschv3", "/rschv4", "/rschv5" })
             Assert.DoesNotContain(Plugin.UserStrings, value => value.Contains(command, StringComparison.Ordinal));
-#if RSC_DEVELOPMENT
-        // The weapon visibility probe (Debug only) is the one command: only it registers, removes or builds a command.
-        Assert.Contains("Dalamud.Plugin.Services.ICommandManager", Plugin.ReferencedTypeNames);
-        Assert.Contains("Dalamud.Game.Command.CommandInfo", Plugin.ReferencedTypeNames);
+        // Only the main-window shortcut ships. The weapon probe remains Debug-only.
+        Assert.Contains("/rsc", Plugin.UserStrings);
         var commandCalls = Plugin.ReferenceCallers(target =>
             target.Type is "Dalamud.Plugin.Services.ICommandManager" or "Dalamud.Game.Command.CommandInfo").ToArray();
-        Assert.NotEmpty(commandCalls);
-        Assert.All(commandCalls, caller => Assert.True(InWeaponProbe(caller), caller.ToString()));
-#else
-        Assert.DoesNotContain("Dalamud.Plugin.Services.ICommandManager", Plugin.ReferencedTypeNames);
-        Assert.DoesNotContain("Dalamud.Game.Command.CommandInfo", Plugin.ReferencedTypeNames);
+#if RSC_DEVELOPMENT
+        Assert.Contains(commandCalls, InWeaponProbe);
+        commandCalls = commandCalls.Where(caller => !InWeaponProbe(caller)).ToArray();
 #endif
+        Assert.Equal(Sorted([new MethodName("RSyncStageCraft.Ui.PluginUi", ".ctor"),
+            new MethodName("RSyncStageCraft.Ui.MainWindowCommand", ".ctor")]), Sorted(commandCalls));
         // T3-1's collection reads are gone; the parent maps are read and written only by the product adapters.
         foreach (var subscriber in new[] { "GetCollection", "GetCollections" })
             Assert.DoesNotContain("Penumbra.Api.IpcSubscribers." + subscriber, Plugin.ReferencedTypeNames);
@@ -1011,12 +1009,6 @@ public sealed class ReleaseDebugSeparationTests
         const string furniture = "RSyncStageCraft.Ui.FurnitureWindow";
         const string actors = "RSyncStageCraft.Ui.ActorWindow";
         const string ui = "RSyncStageCraft.Ui.PluginUi";
-        static int First(IReadOnlyList<MethodName> calls, string type, string name)
-        {
-            var index = calls.ToList().FindIndex(call => call.Type == type && call.Name == name);
-            Assert.True(index >= 0, $"{type}.{name} is not called");
-            return index;
-        }
         static int Last(IReadOnlyList<MethodName> calls, string type, string name)
         {
             var index = calls.ToList().FindLastIndex(call => call.Type == type && call.Name == name);
@@ -1597,12 +1589,6 @@ public sealed class ReleaseDebugSeparationTests
         const string view = "RSyncStageCraft.Ui.StorageFolderPickerView";
         const string folders = "RSyncStageCraft.Ui.StorageFolderSource";
         const string run = "RSyncStageCraft.StorageLocationRun";
-        static int First(IReadOnlyList<MethodName> calls, string type, string name)
-        {
-            var index = calls.ToList().FindIndex(call => call.Type == type && call.Name == name);
-            Assert.True(index >= 0, $"{type}.{name} is not called");
-            return index;
-        }
 
         // No earlier locations anywhere in the interface (the location records themselves are kept).
         Assert.DoesNotContain(Plugin.ReferenceCallers(target => target.Type == run && target.Name == "KnownLocations"),
@@ -2044,6 +2030,29 @@ public sealed class ReleaseDebugSeparationTests
     /// <summary>The provider stages' composers: the shared run's Compose, and (Debug only) the probe's constructor.</summary>
     private static MethodName[] StageComposers() => WithProbe(new MethodName(Hv6RunType, "Compose"));
 
+    private static int First(IReadOnlyList<MethodName> calls, string type, string name)
+    {
+        var index = calls.ToList().FindIndex(call => call.Type == type && call.Name == name);
+        Assert.True(index >= 0, $"{type}.{name} is not called");
+        return index;
+    }
+
+    [Fact]
+    public void TheShortcutUsesTheExistingOfflineOpenPathBeforeWindowDrawing()
+    {
+        const string ui = "RSyncStageCraft.Ui.PluginUi";
+        var draw = Plugin.Sequence(new MethodName(ui, "Draw"));
+        var consume = First(draw, "RSyncStageCraft.Ui.MainWindowCommand", "TryConsume");
+        var open = First(draw, ui, "OpenMain");
+        Assert.True(consume < open);
+        Assert.True(open < First(draw, "Dalamud.Interface.Windowing.WindowSystem", "Draw"));
+        var calls = Plugin.Sequence(new MethodName(ui, "OpenMain"));
+        Assert.True(First(calls, "Dalamud.Interface.Windowing.Window", "set_IsOpen") <
+            First(calls, "Dalamud.Interface.Windowing.Window", "BringToFront"));
+        Assert.DoesNotContain(calls, call => call.Type == "RSyncStageCraft.PluginConnection" ||
+            call.Type.StartsWith("RSyncStageCraft.Core.Connection.", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void TheWeaponProbeIsDebugOnlyComposedOnlyByTheCatalogueRunAndOffline()
     {
@@ -2054,7 +2063,7 @@ public sealed class ReleaseDebugSeparationTests
         Assert.False(Plugin.HasField(Hv5RunType, "probe"));
         Assert.False(Plugin.HasField(Hv5RunType, "admission"));
         Assert.False(Plugin.HasMethod(Hv5RunType, "AbandonWeaponProbe"));
-        Assert.False(Plugin.HasMethod("RSyncStageCraft.Plugin", "get_CommandManager"));
+        Assert.True(Plugin.HasMethod("RSyncStageCraft.Plugin", "get_CommandManager"));
         foreach (var text in new[] { "/rscwv", "RSC WV", "wv-probe" })
             Assert.DoesNotContain(Plugin.UserStrings, value => value.Contains(text, StringComparison.Ordinal));
         Assert.True(Plugin.HasType(Hv5RunType));

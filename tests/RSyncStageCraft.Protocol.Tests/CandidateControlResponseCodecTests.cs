@@ -158,13 +158,14 @@ public sealed class CandidateControlResponseCodecTests
         Assert.False(new ObjectControlMessageCodec(64, ProtocolConstants.CurrentVersion)
             .TryDecode(new byte[65], out _, out error));
         Assert.Equal(ObjectControlCodecError.MessageTooLarge, error);
-        // Protocol 8: one active version; older and newer ones are refused.
-        Assert.Equal(8, ProtocolConstants.CurrentVersion);
+        // Protocol 9: one active version; older and newer ones are refused.
+        Assert.Equal(9, ProtocolConstants.CurrentVersion);
         Assert.Throws<ArgumentOutOfRangeException>(() => new ObjectControlMessageCodec(protocolVersion: 0));
         Assert.Throws<ArgumentOutOfRangeException>(() => new ObjectControlMessageCodec(protocolVersion: 5));
         Assert.Throws<ArgumentOutOfRangeException>(() => new ObjectControlMessageCodec(protocolVersion: 6));
         Assert.Throws<ArgumentOutOfRangeException>(() => new ObjectControlMessageCodec(protocolVersion: 7));
-        Assert.Throws<ArgumentOutOfRangeException>(() => new ObjectControlMessageCodec(protocolVersion: 9));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ObjectControlMessageCodec(protocolVersion: 8));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ObjectControlMessageCodec(protocolVersion: 10));
     }
 
     private static ObjectControlMessageCodec Candidate() => new(protocolVersion: ProtocolConstants.CurrentVersion);

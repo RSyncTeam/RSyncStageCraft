@@ -120,6 +120,36 @@ public sealed class ReceiverLocalObjectIngress
         return AcceptState(session, state, stateFingerprint);
     }
 
+    internal bool ApplyTransaction(ReceiverSessionKey session, DesiredLocalObjectSnapshotState[] added,
+        IReadOnlyList<ObjectTombstone> deleted)
+    {
+        var humans = humanActors?.Read().Humans;
+        if (humans is { Count: > 0 })
+        {
+            var ids = humans.Select(h => h.ObjectId).ToHashSet();
+            if (added.Any(x => ids.Contains(x.State.ObjectId)) || deleted.Any(x => ids.Contains(x.ObjectId)))
+                return false;
+        }
+        return desiredStore.ApplyTransaction(session, added, deleted, humans?.Count ?? 0);
+    }
+
+    internal bool CanAdmit(ReceiverSessionKey session, RscObjectId id, RscObjectKind kind, bool update)
+    {
+        var human = humanActors?.Contains(id) == true;
+        var local = desiredStore.TryGetCurrent(session, id, out var current);
+        var removed = desiredStore.TryGetRemoval(session, id, out _);
+        if (kind == RscObjectKind.Human ? local || removed : human) return false;
+        if (update) return kind == RscObjectKind.Human
+            ? humanActors is null || human
+            : local && current.State.Kind == kind;
+        return human || local || removed ||
+            desiredStore.Count + (humanActors?.Count ?? 0) < ProtocolLimits.MaximumObjectsPerSnapshot;
+    }
+
+    internal bool AdmitLatest(ReceiverSessionKey session, RscObjectId id) =>
+        (desiredStore.TryGetRemoval(session, id, out var removal) && removal.Completed) ||
+        coordinator.TryAdmit(session, id);
+
     internal bool TryComputeFingerprint(
         AuthoritativeObjectState state,
         out string stateFingerprint)

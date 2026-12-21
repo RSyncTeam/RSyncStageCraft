@@ -5,7 +5,7 @@ using RSyncStageCraft.Core.Protocol;
 namespace RSyncStageCraft.Tests;
 
 /// <summary>
-/// This Protocol against its checked-in protocol-8 golden fixtures
+/// This Protocol against its checked-in protocol-9 golden fixtures
 /// (<see cref="Protocol8GoldenFixtures"/>). Any missing, extra or changed
 /// file, any byte difference, any decode that does not re-encode exactly, and
 /// any malformed fixture that is accepted fails.
@@ -16,7 +16,7 @@ public sealed class Protocol8GoldenFixtureTests
     public void TheCorpusCoversEveryMessageTypeTheHumanKindsAndSceneFormatThree()
     {
         var frames = Protocol8GoldenFixtures.Frames();
-        Assert.Equal(Enum.GetValues<ObjectProtocolMessageType>().Order(), frames.Select(frame => frame.Type).Distinct().Order());
+        Assert.Equal(Enum.GetValues<ObjectProtocolMessageType>().Order(), frames.Select(frame => frame.Type).Concat(SceneProtocol9Tests.Frames().Select(f => f.Envelope.MessageType)).Distinct().Order());
         Assert.Contains(frames, frame => frame.Payload is CreateObjectRequest { Payload: HumanActorCreatePayload });
         Assert.Contains(frames, frame => frame.Payload is UpdateObjectRequest { Patch: HumanTransformPatch });
         Assert.Contains(frames, frame => frame.Payload is UpdateObjectRequest { Patch: HumanDisplayPatch });
@@ -37,7 +37,7 @@ public sealed class Protocol8GoldenFixtureTests
             _ => Array.Empty<HumanWeaponVisibility>(),
         }).Distinct().Order();
         Assert.Equal(Enum.GetValues<HumanWeaponVisibility>().Order(), visibilities);
-        Assert.Equal(8, ProtocolConstants.CurrentVersion);
+        Assert.Equal(9, ProtocolConstants.CurrentVersion);
         Assert.Equal(3, Core.Scenes.SceneFormat.CurrentVersion);
         Assert.Equal(3, AppearanceLimits.HumanPackageFormatVersion);
     }
@@ -77,7 +77,7 @@ public sealed class Protocol8GoldenFixtureTests
             folder = target;
         }
 
-        Assert.True(Directory.Exists(folder), "The protocol-8 golden fixtures are not checked in; run the emission step.");
+        Assert.True(Directory.Exists(folder), "The protocol-9 golden fixtures are not checked in; run the emission step.");
         Assert.Equal(hashes, File.ReadAllText(Path.Combine(folder, Protocol8GoldenFixtures.HashFile), Encoding.UTF8));
         var onDisk = Directory.EnumerateFiles(folder, "*.json", SearchOption.AllDirectories)
             .Select(file => Path.GetRelativePath(folder, file).Replace(Path.DirectorySeparatorChar, '/'))

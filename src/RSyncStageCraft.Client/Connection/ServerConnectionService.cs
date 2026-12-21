@@ -83,6 +83,16 @@ public sealed class ServerConnectionService : IAsyncDisposable
     private readonly Queue<PendingServerCommand> commands = new();
     // Commands are accepted only while a session is synced.
     private bool acceptingCommands;
+    private string sceneEndpoint = string.Empty;
+    public SceneOperations Scenes { get; }
+
+    private SceneSession? CurrentSceneSession()
+    {
+        lock (gate)
+            return acceptingCommands && selfUserId is { } user
+                ? new SceneSession(sessionSerial, sceneEndpoint, user) : null;
+    }
+
     private long sessionSerial;
     private RscUserId? selfUserId;
     private string? selfDisplayName;
@@ -91,6 +101,8 @@ public sealed class ServerConnectionService : IAsyncDisposable
     private CancellationTokenSource? attempt;
     private string? attemptIdentity;
 
+    private readonly Furniture.FurnitureSupportResolver? furnishings;
+
     public ServerConnectionService(
         RSyncStageCraftRuntime runtime,
         Func<ServerConnectionSettings> settings,
@@ -98,7 +110,8 @@ public sealed class ServerConnectionService : IAsyncDisposable
         Func<Uri, CancellationToken, Task<WebSocket>>? connect = null,
         TimeProvider? time = null,
         ServerConnectionOptions? options = null,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        Furniture.FurnitureSupportResolver? furnishings = null)
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(settings);
@@ -110,6 +123,9 @@ public sealed class ServerConnectionService : IAsyncDisposable
         this.time = time ?? TimeProvider.System;
         this.options = options ?? ServerConnectionOptions.Default;
         this.log = log;
+        this.furnishings = furnishings;
+        Scenes = new(CurrentSceneSession, (session, request, id, token) =>
+            EnqueueAsync(request, id, token, session), furnishings);
     }
 
     /// <summary>
@@ -214,17 +230,32 @@ public sealed class ServerConnectionService : IAsyncDisposable
         var requestId = ServerCommandRequests.RequestIdOf(request);
         if (requestId == Guid.Empty)
             return Task.FromResult(new ServerCommandResult(ServerCommandStatus.Invalid));
+        return EnqueueAsync(request, requestId, cancellationToken, null);
+    }
+
+    private Task<ServerCommandResult> EnqueueAsync(object request, Guid requestId,
+        CancellationToken cancellationToken, SceneSession? expected)
+    {
+        // Final admission covers direct creates, duplicates, normalized imports and explicit retries.
+        if (furnishings != null && (request switch
+        {
+            CreateObjectRequest create => !furnishings.CanCreate(create.Payload),
+            ImportLayoutRequest import => !import.Objects.All(furnishings.CanCreate),
+            _ => false,
+        }))
+            return Task.FromResult(new ServerCommandResult(ServerCommandStatus.Invalid,
+                Detail: "This client cannot place one or more furnishings."));
         var pending = new PendingServerCommand(request, requestId, cancellationToken);
         lock (gate)
         {
-            if (!acceptingCommands)
+            if (!acceptingCommands || (expected.HasValue && CurrentSceneSession() != expected))
                 return Task.FromResult(new ServerCommandResult(ServerCommandStatus.NotConnected));
             if (commands.Count >= options.MaximumPendingCommands)
                 return Task.FromResult(new ServerCommandResult(ServerCommandStatus.Busy));
             commands.Enqueue(pending);
         }
         Wake();
-        return cancellationToken.CanBeCanceled
+        return !expected.HasValue && cancellationToken.CanBeCanceled
             ? pending.Completion.Task.WaitAsync(cancellationToken)
             : pending.Completion.Task;
     }
@@ -508,7 +539,7 @@ public sealed class ServerConnectionService : IAsyncDisposable
                 }
                 log.Routine($"RSC signed in to {endpoint.Host}.");
                 Publish(new(ServerConnectionState.Syncing, "Signed in. Loading the scene..."));
-                var active = new Connected(connection, socket, session, identity, endpoint.Host);
+                var active = new Connected(connection, socket, session, identity, endpoint.Host, endpoint.AbsoluteUri);
                 return await SyncAsync(active, token).ConfigureAwait(false);
             }
             finally
@@ -533,6 +564,9 @@ public sealed class ServerConnectionService : IAsyncDisposable
     {
         switch (status)
         {
+            case ClientAuthenticationStatus.RemoteClosed when socket.CloseStatus == WebSocketCloseStatus.ProtocolError &&
+                socket.CloseStatusDescription == "Update RSyncStageCraft to Protocol 9.":
+                return Outcome.Refused("Update RSyncStageCraft to Protocol 9.");
             case ClientAuthenticationStatus.InvalidCredential:
                 return Outcome.Refused(ConnectionText.KeyNotValid);
             case ClientAuthenticationStatus.DependenciesUnavailable:
@@ -563,6 +597,7 @@ public sealed class ServerConnectionService : IAsyncDisposable
         lock (gate)
         {
             acceptingCommands = true;
+            sceneEndpoint = connected.Endpoint;
             sessionSerial++;
         }
         try
@@ -672,6 +707,11 @@ public sealed class ServerConnectionService : IAsyncDisposable
                     .ConfigureAwait(false);
                 if (pumped.Status is ReceiverActorPumpStatus.InactiveSession)
                     return;
+                if (runtime.Receiver.DrainingForAdmission && pumped.LocalWork is { Count: > 0 })
+                {
+                    await Task.Yield();
+                    continue;
+                }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -730,6 +770,8 @@ public sealed class ServerConnectionService : IAsyncDisposable
                 }
                 next.Completion.TrySetResult(reply.Result switch
                 {
+                    PreviewClearCompleted or RestoreStatusCompleted or SceneOperationCompleted =>
+                        new(ServerCommandStatus.Completed) { SceneReply = reply.Result },
                     ObjectMutationCompletion completion => new(ServerCommandStatus.Completed, completion),
                     ObjectRequestRejected rejected => new(ServerCommandStatus.Rejected, RejectReason: rejected.Reason),
                     _ => new(ServerCommandStatus.Rejected, Detail: "Unexpected reply."),
@@ -836,7 +878,29 @@ public sealed class ServerConnectionService : IAsyncDisposable
                 .ConfigureAwait(false);
             if (received.RetryRequired)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(50), time, token).ConfigureAwait(false);
+                // Keep the same pending frame and dispatch budget. Only a shortage
+                // recoverable through local cleanup can delay the next attempt.
+                var incoming = received.Dispatch?.Message?.Payload switch
+                {
+                    SceneTransaction tx => tx.AddedObjects.Count,
+                    ObjectCreatedMessage => 1,
+                    _ => 0,
+                };
+                var store = runtime.Receiver.LocalObjectStore;
+                var needed = incoming + (runtime.Receiver.HumanActors?.Count ?? 0);
+                try
+                {
+                    runtime.Receiver.DrainingForAdmission = incoming > 0 && store?.NeedsRemovalCapacity(needed) == true;
+                    do
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(50), time, token).ConfigureAwait(false);
+                    } while (runtime.Receiver.DrainingForAdmission && !replyTimeout.IsCancellationRequested &&
+                        store!.NeedsRemovalCapacity(needed));
+                }
+                finally
+                {
+                    runtime.Receiver.DrainingForAdmission = false;
+                }
                 continue;
             }
             if (!received.Accepted)
@@ -1031,7 +1095,8 @@ public sealed class ServerConnectionService : IAsyncDisposable
         WebSocket Socket,
         ReceiverSessionKey Session,
         string Identity,
-        string Host);
+        string Host,
+        string Endpoint);
 
     private enum OutcomeKind { Lost, Dropped, Refused, Restart }
 

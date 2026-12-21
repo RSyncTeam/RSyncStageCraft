@@ -26,7 +26,8 @@ public static class ProtocolConstants
     // Version 8: the human's required weapon visibility (asSavedLook, hidden,
     // shown) on human state and create payloads, and the humanDisplay patch.
     // Saved scenes move to scene format 3.
-    public const int CurrentVersion = 8;
+    // Version 9 adds bulk furnishing and light operations. Scene format remains 3.
+    public const int CurrentVersion = 9;
 
     /// <summary>
     /// Exactly two players. Used only by the

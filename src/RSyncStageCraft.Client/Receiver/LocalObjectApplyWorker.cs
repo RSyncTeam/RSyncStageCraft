@@ -5,7 +5,10 @@ namespace RSyncStageCraft.Core.Receiver;
 public readonly record struct LocalObjectApplyWorkResult(
     bool Processed,
     LocalObjectReconcileResult Outcome,
-    LocalObjectApplyRetryScheduleResult Retry);
+    LocalObjectApplyRetryScheduleResult Retry)
+{
+    internal LocalObjectApplyToken? WaitingRemoval { get; init; }
+}
 
 /// <summary>
 /// Runs one coalesced furniture/light apply or removal attempt. Retry state is
@@ -80,9 +83,20 @@ public sealed class LocalObjectApplyWorker
             : 0;
     }
 
-    public async Task<LocalObjectApplyWorkResult> TryProcessNextAsync(
-        DateTimeOffset now,
-        CancellationToken cancellationToken = default)
+    internal LocalObjectApplyWorkResult ProcessRemovalOnThread(DateTimeOffset now,
+        CancellationToken token, LocalObjectRemovalExecutor inline)
+    {
+        var work = ProcessAsync(now, token, inline);
+        if (!work.IsCompleted) throw new InvalidOperationException("Unexpected asynchronous removal.");
+        return work.GetAwaiter().GetResult();
+    }
+
+    public Task<LocalObjectApplyWorkResult> TryProcessNextAsync(
+        DateTimeOffset now, CancellationToken cancellationToken = default) =>
+        ProcessAsync(now, cancellationToken, null);
+
+    private async Task<LocalObjectApplyWorkResult> ProcessAsync(
+        DateTimeOffset now, CancellationToken cancellationToken, LocalObjectRemovalExecutor? inline)
     {
         if (cancellationToken.IsCancellationRequested)
         {
@@ -97,12 +111,25 @@ public sealed class LocalObjectApplyWorker
             return default;
         }
 
+        if (inline is not null && work.Removal is null)
+        {
+            coordinator.Complete(work.Token, retryCurrent: true);
+            return default;
+        }
+        // Free presentation metadata before a completed removal can be reclaimed.
+        // A stale tombstone must not clear a successor's report.
+        if (work.Removal is { Tombstone.Kind: Protocol.RscObjectKind.Furniture })
+            desiredStore.TryExecuteCurrent(work.Token, () =>
+            {
+                reconciler.ForgetReport(work.Token.ObjectId);
+                return true;
+            }, out _);
         retries.TryRemoveSuperseded(work.Token);
         LocalObjectReconcileResult outcome;
         try
         {
             outcome = work.Removal is { } removal
-                ? await removalExecutor.RemoveAsync(removal, cancellationToken)
+                ? await (inline ?? removalExecutor).RemoveAsync(removal, cancellationToken)
                     .ConfigureAwait(false)
                 : await reconciler.ReconcileAsync(
                     work.Token,
@@ -131,10 +158,21 @@ public sealed class LocalObjectApplyWorker
         {
             var current = desiredStore.TryExecuteCurrent(
                 work.Token,
-                () => retries.TrySchedule(work.Token, now),
+                () =>
+                {
+                    var scheduled = retries.TrySchedule(work.Token, now);
+                    if (work.Desired != null && scheduled.Status is LocalObjectApplyRetryScheduleStatus.Exhausted
+                        or LocalObjectApplyRetryScheduleStatus.CapacityExceeded)
+                        reconciler.ReportTerminalFailure(work.Desired.State);
+                    return scheduled;
+                },
                 out var retry);
             if (!current)
                 retries.TryRemove(work.Token);
+
+            if (current && work.Removal is not null &&
+                retry.Status == LocalObjectApplyRetryScheduleStatus.CapacityExceeded)
+                return new(Processed: true, outcome, retry) { WaitingRemoval = work.Token };
 
             return new(Processed: true, outcome, current ? retry : default);
         }

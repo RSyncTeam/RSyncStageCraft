@@ -259,6 +259,9 @@ public sealed class RSyncStageCraftRuntime
     /// <summary>The actors, furniture and lights the server holds for this session, for display.</summary>
     public IReadOnlyList<Protocol.AuthoritativeObjectState> DesiredLocalObjects() => Receiver.GetDesiredLocalObjects();
 
+    internal Protocol.AuthoritativeObjectState? DesiredLocalObject(Protocol.RscObjectId id) =>
+        Receiver.GetDesiredLocalObject(id);
+
     public Task<ReceiverActorPumpResult> PumpReceiverAsync(
         ReceiverSessionKey session,
         DateTimeOffset now,

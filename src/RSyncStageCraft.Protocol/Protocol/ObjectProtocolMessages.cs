@@ -20,6 +20,15 @@ public enum ObjectProtocolMessageType
     SceneReadCompleted,
     ObjectMutationCompleted,
     ObjectSnapshotCompleted,
+    PreviewClear,
+    CommitClear,
+    GetRestoreStatus,
+    CommitRestore,
+    ImportLayout,
+    PreviewClearCompleted,
+    RestoreStatusCompleted,
+    SceneOperationCompleted,
+    SceneTransaction,
 }
 
 public readonly record struct SessionMessageEnvelope(

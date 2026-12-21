@@ -31,8 +31,9 @@ public sealed class FurnitureLocalObjectHostTests
         var instance = Assert.Single(backend.Live).Value;
         Assert.Equal(FurnitureModelPaths.MainModel(FurnitureSource.Indoor, 12), instance.ModelPath);
         Assert.False(instance.Shown);
-
+        Assert.Equal(0, backend.TransformWrites);
         Assert.Equal(ApplyPortStatus.AwaitingPayload, host.ApplyOwned(handle, request.DesiredState).Status);
+        Assert.Equal(0, backend.TransformWrites);
         Assert.Equal(ApplyPortStatus.Succeeded, host.ApplyOwned(handle, request.DesiredState).Status);
         Assert.True(instance.Shown);
         Assert.Equal(new Vector3(1, 2, 3), instance.Position);
@@ -205,6 +206,67 @@ public sealed class FurnitureLocalObjectHostTests
         var other = Request("furniture:indoor:6000", new(0, 0, 0)).DesiredState;
 
         Assert.Equal(ApplyPortStatus.PermanentFailure, host.ApplyOwned(handle, other).Status);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LosingReadinessDuringPreviewRetiresOnceWithoutWriting(bool cancel)
+    {
+        var (host, backend) = Host(0);
+        var request = Request(Stool.Identity, new(1, 2, 3));
+        var handle = host.SpawnOwned(request).Value;
+        var preview = host.BeginPreview((FurnitureState)request.DesiredState);
+        Assert.True(preview.Started);
+        Assert.Single(backend.Live).Value.ChecksLeft = 1;
+        var retired = 0;
+        host.InstanceRetired += () => retired++;
+        if (cancel) host.CancelPreview(preview.Id);
+        else Assert.False(host.MovePreview(preview.Id, new(3, 2, 1), Quaternion.Identity));
+        Assert.Equal(1, retired);
+        Assert.Equal(1, backend.TransformWrites);
+        Assert.True(host.ReleaseOwned(handle).Succeeded);
+        Assert.Single(backend.Destroyed);
+    }
+
+    [Fact]
+    public void RemovalFreesTerminalSlotBeforeThePeriodicPrune()
+    {
+        var (host, _) = Host(0);
+        var sink = (IFurnitureLoadFailureSink)host;
+        var item = (FurnitureState)Request(Stool.Identity, default).DesiredState;
+        sink.FailedToLoad(item);
+        for (var i = 1; i < ProtocolLimits.MaximumObjectsPerSnapshot; i++)
+            sink.FailedToLoad(item with { ObjectId = new(Guid.NewGuid()) });
+        Assert.Equal(ProtocolLimits.MaximumObjectsPerSnapshot, host.TerminalCount);
+        sink.ForgetReport(item.ObjectId);
+        var next = item with { ObjectId = new(Guid.NewGuid()) };
+        sink.FailedToLoad(next);
+        Assert.Equal(ProtocolLimits.MaximumObjectsPerSnapshot, host.TerminalCount);
+        Assert.Null(host.ReportFor(item));
+        Assert.Contains(next.ObjectId, host.TerminalIds);
+        Assert.Equal(FurnitureLocalObjectHost.MaximumUnsupportedReports, host.Unsupported.Count);
+    }
+
+    [Fact]
+    public void EvictedTerminalReportStaysFailedUntilRetryOrPruning()
+    {
+        var (host, _) = Host(0);
+        var first = Request(Stool.Identity, new(1, 2, 3));
+        var state = (FurnitureState)first.DesiredState;
+        ((IFurnitureLoadFailureSink)host).FailedToLoad(state);
+        for (var i = 0; i < FurnitureLocalObjectHost.MaximumUnsupportedReports; i++)
+            host.SpawnOwned(Request(Lamp.Identity, new(1, 2, 3)));
+        Assert.Equal(FurnitureLocalObjectHost.MaximumUnsupportedReports, host.Unsupported.Count);
+        Assert.Contains(state.ObjectId, host.TerminalIds);
+        Assert.Equal(LocalObjectReportKind.Failed, host.ReportFor(state)?.Kind);
+        Assert.True(host.HasFailure);
+        host.RetainUnsupported(id => id == state.ObjectId);
+        Assert.Empty(host.Unsupported);
+        Assert.True(host.HasFailure);
+        Assert.True(host.SpawnOwned(first).Succeeded);
+        Assert.False(host.HasFailure);
+        Assert.Empty(host.TerminalIds);
     }
 
     private static (FurnitureLocalObjectHost Host, FakeFurnitureBackend Backend) Host(int checksUntilLoaded)

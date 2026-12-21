@@ -41,7 +41,9 @@ internal sealed unsafe class SceneLightBackend : ILightSceneBackend
         return new(LightCreateStatus.Created, (nint)light);
     }
 
-    public void Apply(nint instance, NativeLightSettings settings)
+    public void Apply(nint instance, NativeLightSettings settings) => Apply(instance, settings, true);
+
+    internal void Apply(nint instance, NativeLightSettings settings, bool specular)
     {
         var light = (SceneLight*)instance;
         if (light == null)
@@ -58,7 +60,7 @@ internal sealed unsafe class SceneLightBackend : ILightSceneBackend
 
         render->Transform = (Transform*)&sceneObject->Position;
         render->LightShape = LightShape.PointLight;
-        render->LightFlags = LightFlags.SpecularHighlights;
+        render->LightFlags = specular ? LightFlags.SpecularHighlights : 0;
         render->Color = settings.Color;
         render->Intensity = settings.Intensity;
         render->Range = settings.Range;
