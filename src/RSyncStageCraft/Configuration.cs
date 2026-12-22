@@ -13,6 +13,10 @@ public sealed class Configuration : IPluginConfiguration
 {
     public Core.Furniture.BuildingPreferences Building { get; set; } = new();
 
+    // Offset in game viewport pixels, independent of the monitor's desktop origin.
+    public sealed record PanelPosition(float X, float Y);
+    public PanelPosition? ObjectControlsPosition { get; set; }
+
     public int Version { get; set; } = 1;
     public int ProtocolVersion { get; set; } = ProtocolConstants.CurrentVersion;
 

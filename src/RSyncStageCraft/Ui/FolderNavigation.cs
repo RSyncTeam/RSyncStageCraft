@@ -19,12 +19,44 @@ internal sealed partial class StorageFolderPicker
         .Concat(Files.Select(p => (Path: p, File: true)))
         .Where(row => (Current == null ? row.Path : Path.GetFileName(row.Path)).Contains(Filter, StringComparison.OrdinalIgnoreCase)).ToArray();
 
-    internal void OpenLayout(bool save)
+    private Func<string?>? sceneFolder;
+    private string? initialSceneFolder;
+
+    internal static string? LayoutDirectory(string root, string config, params string?[] otherRoots)
+    {
+        var folder = Path.Combine(root, "Scene");
+        if (!Path.IsPathFullyQualified(root) || StorageDestination.Overlaps(folder, config)) return null;
+        foreach (var other in otherRoots)
+            if (other != null && !StorageLayout.SameRoot(root, other) && StorageDestination.Overlaps(folder, other))
+                return null;
+        return folder;
+    }
+
+    internal void OpenLayout(bool save, Func<string?>? sceneFolder = null)
     {
         Open(null);
+        this.sceneFolder = sceneFolder;
+        initialSceneFolder = null;
         LayoutMode = true;
         Saving = save;
         FileName = save ? "Scene.json" : "";
+    }
+
+    // Do the first filesystem access during Draw, after all ImGui windows have ended.
+    private bool StartSceneFolder(string folder)
+    {
+        try
+        {
+            if (source is StorageFolderSource real && !real.Exists(folder) &&
+                Path.GetDirectoryName(folder) is { } root)
+                real.CreateChild(root, "Scene");
+            return Navigate(folder);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            ListError = "Cannot open the Scene folder.";
+            return false;
+        }
     }
 
     internal void FilterChanged()
@@ -98,9 +130,13 @@ internal sealed partial class StorageFolderPicker
             return;
         }
         var path = Path.Combine(Current, name);
-        if (ProtectedPath == null || ProtectedPath(path))
+        // Only direct JSON files in the current Scene directory are exempt. Recheck on
+        // confirmation because the active storage location can change while browsing.
+        var startedHere = string.Equals(Current, initialSceneFolder, StringComparison.OrdinalIgnoreCase);
+        if (ProtectedPath == null || ((startedHere || ProtectedPath(path)) &&
+            !string.Equals(Current, sceneFolder?.Invoke(), StringComparison.OrdinalIgnoreCase)))
         {
-            ListError = "Choose a location outside plugin settings and active storage.";
+            ListError = "Use the Scene folder or choose a location outside plugin settings and active storage.";
             return;
         }
         EndOpen();

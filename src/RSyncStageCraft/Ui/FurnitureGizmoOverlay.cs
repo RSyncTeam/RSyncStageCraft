@@ -36,8 +36,12 @@ internal sealed unsafe class FurnitureGizmoOverlay
     private Vector3 dragStart;
     private Quaternion dragFacing;
     private Matrix4x4? rawDrag;
-    private bool allowBypass;
-    internal Func<bool>? BuildingFocused { get; init; }
+    private bool lastBypass;
+
+    internal static bool ReapplyModifier(bool inUse, bool hasRawDrag, bool previous, bool current) =>
+        inUse && hasRawDrag && previous != current;
+
+    internal static bool ShiftBypass(bool shift, bool typing, bool popup) => shift && !typing && !popup;
 
     /// <param name="windowOpen">Whether the gizmo is shown (Object controls open on the selection).</param>
     /// <param name="claimedPress">Whether this frame's left press is claimed by RSC's windows (the plugin's pre-pass).</param>
@@ -147,22 +151,26 @@ internal sealed unsafe class FurnitureGizmoOverlay
 
                 if ((changed || inUse) && !dragging && view.Phase == FurnitureGizmoPhase.Idle)
                 {
-                    allowBypass = BuildingFocused?.Invoke() == true;
                     dragStart = position;
                     dragFacing = rotation;
                     rawDrag = null;
                     dragging = true;
                     gizmo.BeginDrag(state);
                 }
-                if (changed && dragging && GizmoCameraMath.TryDecompose(matrix, out var newPosition, out var newRotation))
+                // Apply a modifier change even when the gizmo reports no pointer movement.
+                var bypass = dragging && state is (FurnitureState or LightState) &&
+                    ShiftBypass(ImGui.GetIO().KeyShift, ImGui.GetIO().WantTextInput,
+                        ImGui.IsPopupOpen("", ImGuiPopupFlags.AnyPopup));
+                var modifierChanged = ReapplyModifier(inUse, rawDrag.HasValue, lastBypass, bypass);
+                if (dragging && (changed || modifierChanged) &&
+                    GizmoCameraMath.TryDecompose(matrix, out var newPosition, out var newRotation))
                 {
                     if (state is FurnitureState or LightState)
                     {
                         rawDrag = matrix;
+                        lastBypass = bypass;
                         var prefs = connection.Configuration.Building;
-                        (newPosition, newRotation) = prefs.Snap(dragStart, dragFacing, newPosition, newRotation,
-                            allowBypass && prefs.Shortcuts && ImGui.GetIO().KeyShift && !ImGui.GetIO().WantTextInput &&
-                            !ImGui.IsPopupOpen("", ImGuiPopupFlags.AnyPopup));
+                        (newPosition, newRotation) = prefs.Snap(dragStart, dragFacing, newPosition, newRotation, bypass);
                     }
                     gizmo.Drag(newPosition, newRotation);
                 }

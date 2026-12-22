@@ -225,6 +225,12 @@ internal sealed partial class StorageFolderPicker : IDisposable
         IReadOnlyList<string> starts;
         try
         {
+            if (LayoutMode && sceneFolder?.Invoke() is { } folder)
+            {
+                initialSceneFolder = folder;
+                if (StartSceneFolder(folder)) return;
+                failed = ListError;
+            }
             starts = StartFolders(draft, source.Exists).ToArray();
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)

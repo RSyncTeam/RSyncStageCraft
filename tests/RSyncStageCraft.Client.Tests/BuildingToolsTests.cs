@@ -75,16 +75,39 @@ public sealed class BuildingToolsTests
         Assert.Equal(new LightPointPatch(null, Light.Color, null, 11), copy.LightPatch(target, new() { Intensity = false }));
     }
 
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    public void LegacySettingsUseOneToggleAndShiftIsTransient(bool move, bool turn, bool enabled)
+    {
+        var json = JsonSerializer.Serialize(new { SnapPosition = move, SnapRotation = turn, Shortcuts = false, Distance = .5f, Degrees = 45 });
+        var p = JsonSerializer.Deserialize<BuildingPreferences>(json)!;
+        Assert.Equal(enabled, p.SnappingEnabled());
+        var raw = (Position: new Vector3(.41f, 0, 0), Rotation: Quaternion.CreateFromAxisAngle(Vector3.UnitY, .63f));
+        (Vector3 Position, Quaternion Rotation) Drag(bool shift) =>
+            p.Snap(default, Quaternion.Identity, raw.Position, raw.Rotation, shift);
+        var result = Drag(false);
+        Assert.Equal(enabled ? .5f : .41f, result.Position.X);
+        Assert.Equal(enabled ? MathF.PI / 4 : .63f, FurnitureTransforms.Yaw(result.Rotation), 4);
+        Assert.Equal(raw, Drag(true));
+        Assert.Equal(result, Drag(false));
+        p.SetSnapping(false);
+        Assert.Equal(raw, Drag(false));
+        Assert.False(p.SnapPosition || p.SnapRotation);
+    }
+
     [Fact]
     public void PreferencesAreOptInAndRoundTrip()
     {
         var p = new BuildingPreferences();
-        Assert.False(p.SnapPosition || p.SnapRotation || p.World || p.Shortcuts);
-        p.SnapPosition = p.Shortcuts = true;
+        Assert.False(p.SnappingEnabled() || p.World);
+        p.SetSnapping(true);
         p.Distance = .25f;
         p.Favorites.Add(Item.FurnitureIdentity);
         var restored = JsonSerializer.Deserialize<BuildingPreferences>(JsonSerializer.Serialize(p))!;
-        Assert.True(restored.Shortcuts && restored.SnapPosition);
+        Assert.True(restored.SnapRotation && restored.SnapPosition);
         Assert.Equal(.25f, restored.Distance);
         Assert.Contains(Item.FurnitureIdentity, restored.Favorites);
     }

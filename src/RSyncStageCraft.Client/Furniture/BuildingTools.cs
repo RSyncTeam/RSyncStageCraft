@@ -13,19 +13,23 @@ public sealed class BuildingPreferences
     public bool World { get; set; }
     public float Distance { get; set; } = .1f;
     public int Degrees { get; set; } = 15;
-    public bool Shortcuts { get; set; }
     public HashSet<string> Favorites { get; set; } = [];
+
+    // Preserve the two on-disk fields. An existing opt-in on either axis enables the shared toggle.
+    public bool SnappingEnabled() => SnapPosition || SnapRotation;
+
+    public void SetSnapping(bool enabled) => SnapPosition = SnapRotation = enabled;
 
     // Use the original, unsnapped mouse transform on every frame. A stationary axis
     // must stay off-grid even when another axis is moving in world mode.
     public (Vector3 Position, Quaternion Rotation) Snap(Vector3 start, Quaternion facing,
         Vector3 position, Quaternion rotation, bool bypass)
     {
-        if (bypass)
+        if (bypass || !SnappingEnabled())
             return (position, rotation);
-        if (SnapPosition && Distances.Contains(Distance))
+        if (Distances.Contains(Distance))
             position = new Vector3(Axis(start.X, position.X), Axis(start.Y, position.Y), Axis(start.Z, position.Z));
-        if (SnapRotation && Angles.Contains(Degrees))
+        if (Angles.Contains(Degrees))
         {
             var yaw = FurnitureTransforms.Yaw(facing);
             var delta = FurnitureTransforms.WrapAngle(FurnitureTransforms.Yaw(rotation) - yaw);

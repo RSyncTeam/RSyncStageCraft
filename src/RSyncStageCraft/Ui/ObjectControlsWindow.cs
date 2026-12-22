@@ -26,6 +26,8 @@ internal sealed class ObjectControlsWindow : Window
     internal const string OffScreenText = "The selected object is off screen.";
     internal const string NothingSelected = "Nothing is selected.";
 
+    // The input pre-pass needs the restored position before ImGui.Begin. Use one
+    // position authority and leave the adaptive height out of ImGui's settings.
     private const ImGuiWindowFlags BaseFlags =
         ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoCollapse;
 
@@ -141,6 +143,8 @@ internal sealed class ObjectControlsWindow : Window
             var current = selection.Changes;
             DrawHeightGrip();
             DrawIdentity(target, human, state);
+            if (positionSaveFailed)
+                ImGui.TextWrapped("Window position could not be saved.");
             if (placement.OffScreen)
                 ImGui.TextDisabled(OffScreenText);
             using var id = ImRaii.PushId("rsc-object-controls-editor");
@@ -288,21 +292,37 @@ internal sealed class ObjectControlsWindow : Window
                 placement.BeginDrag(rect.Min);
             return true;
         }
-        if (placement.Dragging && lastRect is { } moved)
-            placement.EndDrag(moved.Min);
+        if (placement.Dragging && lastRect is { } moved && placement.EndDrag(moved.Min))
+            RememberPosition();
         return false;
     }
 
     private Vector2 PlaceNow(RscObjectId target)
     {
         var (screen, ready, viewport, radius) = Project(target);
-        return placement.Place(screen, ready, viewport, PlacementSize(), Held(), radius);
+        var first = placement.Last == null;
+        var restored = first ? ObjectControlsPlacement.Restore(connection.Configuration.ObjectControlsPosition,
+            ImGui.GetMainViewport().Pos) : null;
+        var position = placement.Place(screen, ready, viewport, PlacementSize(restored), Held(), radius, restored);
+        if (first && restored == null && viewport.Size.X > 0 && viewport.Size.Y > 0)
+            RememberPosition();
+        return position;
     }
 
+    private void RememberPosition()
+    {
+        var saved = placement.Capture(ImGui.GetMainViewport().Pos);
+        if (saved == null || connection.Configuration.ObjectControlsPosition == saved) return;
+        connection.Configuration.ObjectControlsPosition = saved;
+        positionSaveFailed = !connection.SaveBuildingPreferences();
+    }
+
+    private bool positionSaveFailed;
+
     /// <summary>Screen pixels for both the placement model and the input claim.</summary>
-    private Vector2 PlacementSize() =>
+    private Vector2 PlacementSize(Vector2? restored = null) =>
         height.Size(selection.Changes, selectedState?.Kind, ImGuiHelpers.GlobalScale,
-            ImGui.GetMainViewport().Size, placement.Last?.Y - ImGui.GetMainViewport().Pos.Y);
+            ImGui.GetMainViewport().Size, (placement.Last ?? restored)?.Y - ImGui.GetMainViewport().Pos.Y);
 
     // Keep native corner resizing disabled. Changes are applied in the next pre-pass so
     // the overlay and window always use the same rectangle.
