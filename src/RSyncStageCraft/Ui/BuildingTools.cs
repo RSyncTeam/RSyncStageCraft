@@ -15,7 +15,6 @@ internal sealed partial class FurnitureWindow
     private bool savedPreferences = true;
     private BuildingCopy? clipboard;
     private long clipboardSession;
-    internal bool BuildingFocused { get; private set; }
     private PasteFields fields = new();
     private EditContext? pasteTarget;
     private bool pasteUnchanged;
@@ -111,28 +110,20 @@ internal sealed partial class FurnitureWindow
         selection.BringToFront();
     }
 
-    internal static bool CanUseShortcut(bool enabled, bool focused, bool typing, bool active, bool popup) =>
-        enabled && focused && !typing && !active && !popup;
-
     private void DrawBuildingTools(AuthoritativeObjectState target)
     {
         DrawMessages();
-        var io = ImGui.GetIO();
-        BuildingFocused = CanUseShortcut(Preferences.Shortcuts, ImGui.IsWindowFocused(), io.WantTextInput,
-            edits.IsOpen, ImGui.IsPopupOpen("", ImGuiPopupFlags.AnyPopup));
-        var keys = BuildingFocused && io.KeyCtrl && !io.KeyShift && !io.KeyAlt && !io.KeySuper &&
-            !ImGui.IsMouseDown(ImGuiMouseButton.Left);
         var ready = Ready(target);
         using (ImRaii.Disabled(!ready))
         {
             var blocked = DuplicateBlock(target);
             var supported = blocked == null;
             using (ImRaii.Disabled(!supported))
-                if (ImGui.Button("Duplicate") || (supported && ready && keys && ImGui.IsKeyPressed(ImGuiKey.D, false)))
+                if (ImGui.Button("Duplicate"))
                     Duplicate(target);
             HumanLookControls.ItemTooltip(blocked ?? "Creates a new copy at the exact same position.");
             ImGui.SameLine();
-            if (ImGui.Button("Copy") || (ready && keys && ImGui.IsKeyPressed(ImGuiKey.C, false)))
+            if (ImGui.Button("Copy"))
             {
                 clipboard = BuildingCopy.From(target);
                 clipboardSession = connection.Service.SessionSerial;
@@ -141,7 +132,7 @@ internal sealed partial class FurnitureWindow
             HumanLookControls.ItemTooltip("Copy properties inside RSC.");
             ImGui.SameLine();
             using var unavailable = ImRaii.Disabled(clipboard is null);
-            var open = ImGui.Button("Paste…") || (ready && keys && ImGui.IsKeyPressed(ImGuiKey.V, false));
+            var open = ImGui.Button("Paste…");
             if (clipboard is not null && open)
             {
                 fields = new PasteFields { Dye = CanDye(target, clipboard) };
@@ -224,45 +215,43 @@ internal sealed partial class FurnitureWindow
     private void DrawOptions()
     {
         var p = Preferences;
-        var position = p.SnapPosition;
-        var rotation = p.SnapRotation;
-        var shortcuts = p.Shortcuts;
-        var changed = ImGui.Checkbox("Snap position", ref position);
-        using (var distance = ImRaii.Combo("Yalms", $"{p.Distance:g}"))
-            if (distance.Success)
-                foreach (var value in BuildingPreferences.Distances)
-                    if (ImGui.Selectable($"{value:g}", p.Distance == value))
-                    {
-                        p.Distance = value;
-                        changed = true;
-                    }
-        changed |= ImGui.Checkbox("Snap rotation", ref rotation);
-        using (var angle = ImRaii.Combo("Degrees", $"{p.Degrees}"))
-            if (angle.Success)
-                foreach (var value in BuildingPreferences.Angles)
-                    if (ImGui.Selectable($"{value}", p.Degrees == value))
-                    {
-                        p.Degrees = value;
-                        changed = true;
-                    }
-        if (ImGui.RadioButton("Relative", !p.World))
+        var enabled = p.SnappingEnabled();
+        var changed = ImGui.Checkbox("Enable snapping", ref enabled);
+        HumanLookControls.Info("Snap gizmo movement and rotation to the selected increments. Hold Shift while dragging to temporarily disable snapping.");
+        using (ImRaii.Disabled(!enabled))
         {
-            p.World = false;
-            changed = true;
+            using (var distance = ImRaii.Combo("Yalms", $"{p.Distance:g}"))
+                if (distance.Success)
+                    foreach (var value in BuildingPreferences.Distances)
+                        if (ImGui.Selectable($"{value:g}", p.Distance == value))
+                        {
+                            p.Distance = value;
+                            changed = true;
+                        }
+            using (var angle = ImRaii.Combo("Degrees", $"{p.Degrees}"))
+                if (angle.Success)
+                    foreach (var value in BuildingPreferences.Angles)
+                        if (ImGui.Selectable($"{value}", p.Degrees == value))
+                        {
+                            p.Degrees = value;
+                            changed = true;
+                        }
+            if (ImGui.RadioButton("Relative", !p.World))
+            {
+                p.World = false;
+                changed = true;
+            }
+            ImGui.SameLine();
+            if (ImGui.RadioButton("World", p.World))
+            {
+                p.World = true;
+                changed = true;
+            }
         }
-        ImGui.SameLine();
-        if (ImGui.RadioButton("World", p.World))
-        {
-            p.World = true;
-            changed = true;
-        }
-        changed |= ImGui.Checkbox("Building shortcuts", ref shortcuts);
-        ImGui.TextWrapped("Ctrl+D duplicate, Ctrl+C copy, Ctrl+V paste options. Hold Shift while dragging to bypass snapping.");
+        HumanLookControls.Info("Relative measures from the start of the drag. World aligns to the scene grid and absolute heading.");
         if (!changed)
             return;
-        p.SnapPosition = position;
-        p.SnapRotation = rotation;
-        p.Shortcuts = shortcuts;
+        p.SetSnapping(enabled);
         savedPreferences = connection.SaveBuildingPreferences();
     }
 }

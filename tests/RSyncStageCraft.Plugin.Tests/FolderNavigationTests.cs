@@ -41,6 +41,83 @@ public sealed class FolderNavigationTests
     }
 
     [Fact]
+    public void SavingOffersSceneJsonInActiveSceneOnly()
+    {
+        var root = Path.GetFullPath("Storage");
+        var scene = StorageFolderPicker.LayoutDirectory(root, Path.GetFullPath("Config"), root);
+        Assert.Equal(Path.Combine(root, "Scene"), scene);
+        Assert.Null(StorageFolderPicker.LayoutDirectory(root, root));
+        Assert.Null(StorageFolderPicker.LayoutDirectory(root, Path.GetFullPath("Config"), Path.Combine(root, "Scene", "Pending")));
+        using var picker = new StorageFolderPicker(new FakeSource(), _ => new(StoragePickerActionKind.File));
+        picker.ProtectedPath = _ => true;
+        picker.OpenLayout(true, () => scene);
+        picker.Draw();
+        Assert.Equal(Path.Combine(root, "Scene", "Scene.json"), picker.ChosenFile);
+    }
+
+    [Fact]
+    public void ActiveSceneExceptionExpiresAndExternalBrowsingStillWorks()
+    {
+        var scene = Path.GetFullPath("Storage/Scene");
+        var outside = Path.GetFullPath("Other");
+        var action = new StoragePickerAction(StoragePickerActionKind.None);
+        using var picker = new StorageFolderPicker(new FakeSource(), _ => action);
+        picker.ProtectedPath = file => Path.GetDirectoryName(file) != outside;
+        picker.OpenLayout(true, () => scene);
+        picker.Draw();
+        Assert.Equal(scene, picker.Current);
+        scene = Path.GetFullPath("Second/Scene");
+        action = new(StoragePickerActionKind.File);
+        picker.KeepOpen();
+        picker.Draw();
+        Assert.Null(picker.ChosenFile);
+        Assert.True(picker.IsOpen);
+        // Even if the former storage root is now external, never silently save to the stale default.
+        picker.ProtectedPath = _ => false;
+        picker.KeepOpen();
+        picker.Draw();
+        Assert.Null(picker.ChosenFile);
+        Assert.True(picker.IsOpen);
+        action = new(StoragePickerActionKind.Enter, outside);
+        picker.KeepOpen();
+        picker.Draw();
+        action = new(StoragePickerActionKind.File);
+        picker.KeepOpen();
+        picker.Draw();
+        Assert.Equal(Path.Combine(outside, "Scene.json"), picker.ChosenFile);
+    }
+
+    [Fact]
+    public void LayoutBrowserCreatesTheDefaultOnceAndReopensExistingJson()
+    {
+        var root = Directory.CreateTempSubdirectory("rsc-layout-");
+        var folder = Path.Combine(root.FullName, "Scene");
+        var file = Path.Combine(folder, "existing.json");
+        try
+        {
+            // The real folder creator requires a Windows fixed drive.
+            if (!OperatingSystem.IsWindows()) Directory.CreateDirectory(folder);
+            using var picker = new StorageFolderPicker(new StorageFolderSource(), _ => default);
+            picker.ProtectedPath = _ => true;
+            picker.OpenLayout(true, () => folder);
+            picker.Draw();
+            Assert.Equal(folder, picker.Current);
+            File.WriteAllText(file, "{}");
+            picker.OpenLayout(false, () => folder);
+            picker.Draw();
+            Assert.Equal(folder, picker.Current);
+            Assert.Contains(file, picker.Files);
+            Assert.Equal("{}", File.ReadAllText(file));
+        }
+        finally
+        {
+            File.Delete(file);
+            if (Directory.Exists(folder)) Directory.Delete(folder);
+            root.Delete();
+        }
+    }
+
+    [Fact]
     public void PendingAddressCannotCreateInThePreviousDirectory()
     {
         using var picker = new StorageFolderPicker(new FakeSource(), _ => new(StoragePickerActionKind.Create));

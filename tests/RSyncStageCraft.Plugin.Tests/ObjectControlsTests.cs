@@ -302,6 +302,46 @@ public sealed class ObjectControlsTests
 
     private static readonly ScreenRect Viewport = new(Vector2.Zero, new Vector2(1920, 1080));
     private static readonly Vector2 Size = new(390, 470);
+
+    [Fact]
+    public void ObjectControlsRestoresDraggedPositionBeforeFirstInputOnAnotherDisplay()
+    {
+        var before = new ObjectControlsPlacement();
+        var start = before.Place(new(120, 300), true, Viewport, Size, false);
+        before.BeginDrag(start);
+        Assert.True(before.EndDrag(new(282, 417)));
+        var config = new Configuration { ObjectControlsPosition = before.Capture(new(100, 200)) };
+        var saved = Newtonsoft.Json.JsonConvert.SerializeObject(config);
+        var loaded = Newtonsoft.Json.JsonConvert.DeserializeObject<Configuration>(saved)!;
+        var viewport = ScreenRect.Of(new(-1920, 40), Viewport.Size);
+        var restored = ObjectControlsPlacement.Restore(loaded.ObjectControlsPosition, viewport.Min);
+        var after = new ObjectControlsPlacement();
+        var expected = viewport.Min + new Vector2(182, 217);
+        Near(expected, after.Place(new(-700, 100), true, viewport, Size, true, restored: restored));
+        Near(expected, after.Place(null, false, viewport, Size, false));
+    }
+
+    [Fact]
+    public void SmallerViewportFitsRestoredControlsAndIgnoresBadCoordinates()
+    {
+        var placement = new ObjectControlsPlacement();
+        var saved = ObjectControlsPlacement.Restore(new(2400, 900), Vector2.Zero);
+        Near(Viewport.Max - Size, placement.Place(null, false, Viewport, Size, true, restored: saved));
+        Assert.Null(ObjectControlsPlacement.Restore(new(float.NaN, 40), Vector2.Zero));
+        Assert.Null(ObjectControlsPlacement.Restore(new(1, float.PositiveInfinity), Vector2.Zero));
+        Assert.Null(ObjectControlsPlacement.Restore(new Configuration().ObjectControlsPosition, Vector2.Zero));
+    }
+
+    [Fact]
+    public void FirstAutomaticPlacementIsRememberedAndTitleClickDoesNotReplaceIt()
+    {
+        var placement = new ObjectControlsPlacement();
+        var first = placement.Place(new(300, 400), true, Viewport, Size, false);
+        placement.BeginDrag(first);
+        Assert.False(placement.EndDrag(first));
+        var restored = ObjectControlsPlacement.Restore(placement.Capture(Viewport.Min), Viewport.Min);
+        Near(first, new ObjectControlsPlacement().Place(new(1400, 100), true, Viewport, Size, false, restored: restored));
+    }
     /// <summary>Without a measured reach: the widest gizmo RSC draws, facing the camera, at 1920 px wide (123.2 px) plus the margin.</summary>
     private static readonly float Clearance = ObjectControlsPlacement.Clearance(Viewport);
 

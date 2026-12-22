@@ -104,10 +104,7 @@ internal sealed class PluginUi : IDisposable
         // Written only on a selection change (a per-frame write would undo Dalamud's Esc close).
         selection.Attach(open => objectControls.IsOpen = open, objectControls.BringToFront);
         // The gizmos follow Object controls, not the main window; the input claim is fixed before they draw.
-        gizmoOverlay = new FurnitureGizmoOverlay(connection, () => objectControls.GizmoShown, () => pressClaimed)
-        {
-            BuildingFocused = () => furnitureWindow.BuildingFocused,
-        };
+        gizmoOverlay = new FurnitureGizmoOverlay(connection, () => objectControls.GizmoShown, () => pressClaimed);
         humanGizmoOverlay = new HumanGizmoOverlay(connection, () => objectControls.GizmoShown, () => pressClaimed);
         loadingIndicator = new FurnitureLoadingIndicator(connection, location);
         dependencyChanges = new DependencyChangeRefreshGate(observations);

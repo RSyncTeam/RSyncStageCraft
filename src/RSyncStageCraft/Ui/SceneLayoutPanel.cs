@@ -79,7 +79,16 @@ internal sealed partial class SceneToolsPanel
         if (DialogOpen || fileTask != null) return;
         message = "";
         browser.ProtectedPath = protectedPath;
-        browser.OpenLayout(save != null);
+        browser.OpenLayout(save != null, SceneFolder);
+    }
+
+    private string? SceneFolder()
+    {
+        var storage = connection.Storage;
+        if (!storage.Ready || storage.Switching || storage.MoveRunning || storage.ActiveRoot is not { } root) return null;
+        var plan = storage.Startup.Plan;
+        return StorageFolderPicker.LayoutDirectory(root, storage.Layout.ConfigDirectory,
+            storage.Startup.ActiveRoot, storage.Pending.Root, plan?.SourceRoot, plan?.DestinationRoot);
     }
 
     private void RunFile(string path, SharedLayout? save)

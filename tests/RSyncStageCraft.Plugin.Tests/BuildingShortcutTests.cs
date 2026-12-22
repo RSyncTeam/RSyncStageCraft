@@ -18,15 +18,25 @@ public sealed class BuildingShortcutTests
         Assert.False(FurnitureWindow.CanSelectDuplicate(start, 1, start with { Revision = new(4) }, 1));
     }
 
-    [Theory]
-    [InlineData(true, true, false, false, false, true)]
-    [InlineData(false, true, false, false, false, false)]
-    [InlineData(true, false, false, false, false, false)]
-    [InlineData(true, true, true, false, false, false)]
-    [InlineData(true, true, false, true, false, false)]
-    [InlineData(true, true, false, false, true, false)]
-    public void OnlyFocusedIdleEditorAcceptsOptInKeys(bool enabled, bool focused, bool typing, bool active, bool popup, bool expected)
+    [Fact]
+    public void StationaryDragUpdatesWhenShiftChangesButNeverReplaysACompletedDrag()
     {
-        Assert.Equal(expected, FurnitureWindow.CanUseShortcut(enabled, focused, typing, active, popup));
+        Assert.True(FurnitureGizmoOverlay.ReapplyModifier(true, true, false, true));
+        Assert.True(FurnitureGizmoOverlay.ReapplyModifier(true, true, true, false));
+        Assert.False(FurnitureGizmoOverlay.ReapplyModifier(true, true, true, true));
+        Assert.False(FurnitureGizmoOverlay.ReapplyModifier(true, false, false, true));
+        Assert.False(FurnitureGizmoOverlay.ReapplyModifier(false, true, true, false));
+    }
+
+    [Theory]
+    [InlineData(true, false, false, true)]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, true, true, false)]
+    [InlineData(false, true, true, false)]
+    public void ShiftBypassRespectsTextAndPopupInput(bool shift, bool typing, bool popup, bool expected)
+    {
+        Assert.Equal(expected, FurnitureGizmoOverlay.ShiftBypass(shift, typing, popup));
     }
 }

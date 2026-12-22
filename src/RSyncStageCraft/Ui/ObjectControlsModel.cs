@@ -42,7 +42,7 @@ internal readonly record struct ScreenRect(Vector2 Min, Vector2 Max)
 }
 
 /// <summary>
-/// Position Object controls beside the first target, clear of its gizmo.
+/// Restore Object controls or place it beside the first target, clear of its gizmo.
 /// Thereafter the window stays in screen space across camera, target and
 /// selection changes. Only a window drag or a viewport fit changes its position.
 /// </summary>
@@ -59,6 +59,20 @@ internal sealed class ObjectControlsPlacement
     private Vector2? dragStart;
 
     internal Vector2? Last => last;
+
+    internal static Vector2? Restore(Configuration.PanelPosition? saved, Vector2 origin)
+    {
+        if (saved == null) return null;
+        var point = origin + new Vector2(saved.X, saved.Y);
+        return float.IsFinite(point.X) && float.IsFinite(point.Y) ? point : null;
+    }
+
+    internal Configuration.PanelPosition? Capture(Vector2 origin)
+    {
+        if (last is not { } point) return null;
+        var offset = point - origin;
+        return float.IsFinite(offset.X) && float.IsFinite(offset.Y) ? new(offset.X, offset.Y) : null;
+    }
 
     /// <summary>True while the target is behind the camera or outside the viewport.</summary>
     internal bool OffScreen { get; private set; }
@@ -97,7 +111,7 @@ internal sealed class ObjectControlsPlacement
     /// <paramref name="gizmoRadius"/> is the gizmo's measured reach, if any.
     /// </summary>
     internal Vector2 Place(Vector2? targetScreen, bool cameraReady, ScreenRect viewport, Vector2 size, bool held,
-        float? gizmoRadius = null)
+        float? gizmoRadius = null, Vector2? restored = null)
     {
         if (cameraReady)
             OffScreen = targetScreen is not { } point || !viewport.Contains(point);
@@ -106,7 +120,7 @@ internal sealed class ObjectControlsPlacement
         if (held && last is { } kept)
             return kept;
 
-        var position = last ?? (!cameraReady ? viewport.Center - size / 2
+        var position = last ?? restored ?? (!cameraReady ? viewport.Center - size / 2
             : targetScreen is { } projected ? Beside(viewport.ClampPoint(projected), viewport, size, gizmoRadius)
             : new Vector2(viewport.Max.X - size.X, viewport.Center.Y - size.Y / 2));
         last = Clamp(position, viewport, size);
@@ -134,13 +148,16 @@ internal sealed class ObjectControlsPlacement
     internal void BeginDrag(Vector2 windowPosition) => dragStart ??= windowPosition;
 
     /// <summary>A title click also starts an ImGui drag. Record only an actual move.</summary>
-    internal void EndDrag(Vector2 windowPosition)
+    internal bool EndDrag(Vector2 windowPosition)
     {
         if (dragStart is not { } start)
-            return;
+            return false;
         dragStart = null;
-        if (Vector2.Distance(start, windowPosition) > ClickTolerance)
-            last = windowPosition;
+        if (!float.IsFinite(windowPosition.X) || !float.IsFinite(windowPosition.Y) ||
+            Vector2.Distance(start, windowPosition) <= ClickTolerance)
+            return false;
+        last = windowPosition;
+        return true;
     }
 }
 
