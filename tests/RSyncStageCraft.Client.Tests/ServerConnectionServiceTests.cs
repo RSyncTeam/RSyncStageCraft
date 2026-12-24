@@ -392,7 +392,7 @@ public sealed class ServerConnectionServiceTests
             return ValueTask.CompletedTask;
         };
         await using var service = new ServerConnectionService(runtime, () => new(Endpoint, Key, true),
-            _ => Task.FromResult(PluginsReady), (_, _) => Task.FromResult<WebSocket>(socket), options: SlowNetwork());
+            _ => Task.FromResult(PluginsReady), (_, _) => Task.FromResult<WebSocket>(socket), options: SlowNetwork() with { PollInterval = TimeSpan.FromHours(1) });
         service.Start();
         var wait = TimeSpan.FromSeconds(10);
         await ready.Task.WaitAsync(wait);
@@ -404,6 +404,71 @@ public sealed class ServerConnectionServiceTests
         await applied.Task.WaitAsync(wait);
         Assert.Equal(new long[] { 100, 101 }, acks.ToArray());
         Assert.Equal(2, runtime.Receiver.GetDesiredLocalObjects().Count);
+    }
+
+    [Fact]
+    public async Task CommandsDuringPollRunBeforeSleepAndDuplicateFailsLocally()
+    {
+        var socket = new ClientAuthenticationCoordinatorTests.ScriptedSocket();
+        socket.Add(AuthenticationMessageCodec.EncodeAuthorization(new(2, 3, 4)));
+        var codec = new ObjectControlMessageCodec();
+        var ports = new TestGamePorts();
+        var runtime = new RSyncStageCraftRuntime(ports, ports);
+        var held = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var edits = 0;
+        var polls = 0;
+        socket.SendStep = (data, _) =>
+        {
+            if (!codec.TryDecode(data, out var message, out var error)) return ValueTask.CompletedTask;
+            var id = message!.Envelope.MessageId;
+            byte[] Reply(ObjectProtocolMessageType type, object body) =>
+                codec.TryEncode(message.Envelope with { MessageType = type }, body, out var bytes, out var failure)
+                    ? bytes : throw new InvalidOperationException(failure.ToString());
+            switch (message.Payload)
+            {
+                case ObjectSnapshotRequest:
+                    socket.Add(Reply(ObjectProtocolMessageType.ObjectSnapshotCompleted,
+                        new ObjectSnapshotCompletion(id, new(new(5), [], []))));
+                    break;
+                case ObjectEventBatchRequest:
+                    Interlocked.Increment(ref polls);
+                    socket.ReceiveSteps.Enqueue(async (buffer, token) =>
+                    {
+                        held.TrySetResult(id);
+                        await resume.Task.WaitAsync(token);
+                        var bytes = Reply(ObjectProtocolMessageType.ObjectEventBatchCompleted,
+                            new ObjectEventBatchCompletion(id, ObjectEventBatchCompletionStatus.UpToDate,
+                                new(5), new(5), new(5), 0, false));
+                        bytes.CopyTo(buffer);
+                        return new ValueWebSocketReceiveResult(bytes.Length, WebSocketMessageType.Text, true);
+                    });
+                    break;
+                case DeleteObjectRequest:
+                    Interlocked.Increment(ref edits);
+                    socket.Add(Reply(ObjectProtocolMessageType.Rejected,
+                        new ObjectRequestRejected(id, ProtocolRejectReason.NotAuthorized, null)));
+                    break;
+            }
+            return ValueTask.CompletedTask;
+        };
+        await using var service = new ServerConnectionService(runtime, () => new(Endpoint, Key, true),
+            _ => Task.FromResult(PluginsReady), (_, _) => Task.FromResult<WebSocket>(socket),
+            options: new ServerConnectionOptions { PollInterval = TimeSpan.FromHours(1) });
+        service.Start();
+        var duplicate = await held.Task.WaitAsync(Quick);
+        var refused = service.SubmitAsync(new DeleteObjectRequest(duplicate, new(Guid.NewGuid()), new(1)));
+        var fresh = service.SubmitAsync(new DeleteObjectRequest(Guid.NewGuid(), new(Guid.NewGuid()), new(1)));
+        resume.TrySetResult();
+        var local = await refused.WaitAsync(Quick);
+        Assert.Equal(ServerCommandStatus.Invalid, local.Status);
+        Assert.False(local.OutcomeUnknown);
+        Assert.Equal(ServerCommandStatus.Rejected, (await fresh.WaitAsync(Quick)).Status);
+        await WaitUntilAsync(() => Volatile.Read(ref polls) == 2, Quick);
+        Assert.Equal(1, edits);
+        Assert.Equal(1, service.SessionSerial);
+        await service.StopAsync().WaitAsync(Quick);
+        await runtime.ShutdownAsync();
     }
 
     private sealed class Settings(string endpoint, string key, bool enabled)
@@ -430,6 +495,7 @@ public sealed class ServerConnectionServiceTests
     }
 
     [Theory]
+    [InlineData("cancel-wait")]
     [InlineData("disconnect")]
     [InlineData("send")]
     [InlineData("receive")]
@@ -499,10 +565,16 @@ public sealed class ServerConnectionServiceTests
         var cancelled = service.SubmitAsync(Request(), cancel.Token);
         cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
-        var active = service.SubmitAsync(Request());
+        using var stopWaiting = new CancellationTokenSource();
+        var active = service.SubmitAsync(Request(), stopWaiting.Token);
         var queued = service.SubmitAsync(Request());
         resume.TrySetResult();
         await sent.Task.WaitAsync(wait);
+        if (fault == "cancel-wait")
+        {
+            stopWaiting.Cancel();
+            Assert.True((await active.WaitAsync(wait)).OutcomeUnknown);
+        }
         Volatile.Write(ref enabled, false);
         service.Wake();
         Assert.False((await queued.WaitAsync(wait)).OutcomeUnknown);

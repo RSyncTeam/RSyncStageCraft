@@ -102,21 +102,22 @@ internal sealed class HumanActorsSection
             ImGui.TextWrapped($"Selected: {HumanLookChoice.Name(chosen)} · {chosen.Bundle.BundleId.Value[..8]}");
 
         // The host's lasting conditions (load refusal, latched STOP, retained holds) come first, from its cached snapshot.
+        var target = pose()?.NewPlacement(here);
         var blocked = run.PlaceBlock
-            ?? PlaceBlock.Reason(connected, here is not null && pose() is not null, null, gizmo.CanEdit && connection.Gizmo.View.CanEdit)
+            ?? PlaceBlock.Reason(connected, target is not null, null, gizmo.CanEdit && connection.Gizmo.View.CanEdit)
             ?? (loadingNow || error is not null || chosen is null ? prompt ?? "Choose a published look." : null)
             ?? HumanCoexistence.HumanPlaceRefusal(humansHere, creaturesHere);
         var placing = Volatile.Read(ref pending) > 0;
         using (ImRaii.Disabled(blocked is not null || placing))
         {
-            if (ImGui.Button("Place human") && chosen is not null && pose() is { } player)
-                Send(run.PlaceLookAsync(here, chosen.Bundle.BundleId.Value, player.Position, player.Rotation),
+            if (ImGui.Button("Place human") && chosen is not null && target is { } placement)
+                Send(run.PlaceLookAsync(here, chosen.Bundle.BundleId.Value, placement.Position, placement.Rotation),
                     $"Placed a human actor from \"{HumanLookChoice.Name(chosen)}\".");
         }
         // The hover names why Place is disabled (also while a change is waiting); the
         // longer guidance is on the marker beside it.
         HumanLookControls.ItemTooltip(blocked ?? (placing ? UiText.ActorPending
-            : $"Where you stand, facing your way. Humans and creatures share at most {ActorCapacityPolicy.ActiveMaximumActorsPerScene} actors per scene, in any mix."));
+            : $"Two yalms ahead, facing your way. Humans and creatures share at most {ActorCapacityPolicy.ActiveMaximumActorsPerScene} actors per scene, in any mix."));
         HumanLookControls.Info(UiText.PlaceNote);
         if (blocked is not null && blocked != prompt)
             ImGui.TextColored(Waiting, blocked);

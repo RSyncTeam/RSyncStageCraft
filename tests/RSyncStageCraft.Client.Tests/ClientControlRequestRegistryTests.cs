@@ -146,6 +146,53 @@ public sealed class ClientControlRequestRegistryTests
             new ClientControlRequestRegistry(Binding(), limits));
     }
 
+    [Fact]
+    public void PollRangeIsBoundedAcrossCompletionAbandonmentAndOtherKinds()
+    {
+        var binding = Binding();
+        var registry = new ClientControlRequestRegistry(binding, new(1, 2));
+        var first = registry.NextPollId();
+        var metadata = new ClientObjectEventRequestMetadata(new(0), 64);
+        for (var n = 0; n < 20000; ++n)
+        {
+            var id = registry.NextPollId();
+            var receipt = registry.Register(id, ClientControlRequestKind.Events, null, metadata).Receipt!;
+            Assert.True(registry.TryFind(binding, id, out var found));
+            Assert.Same(receipt, found);
+            Assert.True(n % 2 == 0 ? registry.Complete(binding, receipt) : registry.Abandon(receipt));
+            Assert.False(registry.TryFind(binding, id, out _));
+            Assert.Equal(ClientControlRequestRegistrationStatus.DuplicateRequest,
+                registry.Register(id, ClientControlRequestKind.Snapshot, null).Status);
+        }
+        Assert.Equal(new ClientControlRequestSnapshot(0, 1, false), registry.Snapshot);
+        Assert.Equal(ClientControlRequestRegistrationStatus.DuplicateRequest,
+            registry.Register(first, ClientControlRequestKind.Events, null, metadata).Status);
+        var last = Registered(registry);
+        Assert.True(registry.Abandon(last));
+        Assert.Equal(ClientControlRequestRegistrationStatus.RequestBudgetExhausted,
+            registry.Register(Guid.NewGuid(), ClientControlRequestKind.Snapshot, null).Status);
+        Assert.NotNull(registry.Register(registry.NextPollId(), ClientControlRequestKind.Events, null, metadata).Receipt);
+        registry.Retire();
+        Assert.Equal(Guid.Empty, registry.NextPollId());
+    }
+
+    [Fact]
+    public void PollRangeSkipsIdsAlreadyOwnedByAnotherRequest()
+    {
+        var binding = Binding();
+        var registry = new ClientControlRequestRegistry(binding, new(1, 3));
+        var reserved = registry.NextPollId();
+        Assert.True(registry.Abandon(registry.Register(reserved, ClientControlRequestKind.Snapshot, null).Receipt!));
+        var next = registry.NextPollId();
+        Assert.NotEqual(reserved, next);
+        var metadata = new ClientObjectEventRequestMetadata(new(0), 1);
+        Assert.NotNull(registry.Register(next, ClientControlRequestKind.Events, null, metadata).Receipt);
+        Assert.Equal(ClientControlRequestRegistrationStatus.DuplicateRequest,
+            registry.Register(reserved, ClientControlRequestKind.Events, null, metadata).Status);
+        Assert.Equal(ClientControlRequestRegistrationStatus.PendingCapacityExceeded,
+            registry.Register(registry.NextPollId(), ClientControlRequestKind.Events, null, metadata).Status);
+    }
+
     private static ClientControlRequestReceipt Registered(ClientControlRequestRegistry registry)
     {
         var result = registry.Register(Guid.NewGuid(), ClientControlRequestKind.Snapshot, null);

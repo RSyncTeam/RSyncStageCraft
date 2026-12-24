@@ -37,6 +37,7 @@ internal sealed partial class FurnitureWindow
     private bool previewInitialized;
     private FurnitureSourceFilter sourceFilter = FurnitureSourceFilter.All;
     private FurnitureSupport? selectedSupport;
+    private FurnitureCatalogRow? checkingPreview;
     private readonly FurnitureTransformDraft draft = new();
     private readonly LightDraft lightDraft = new();
     private readonly ActorDeleteConfirmation deletion = new();
@@ -68,7 +69,8 @@ internal sealed partial class FurnitureWindow
             Preferences.Distance = .1f;
         if (!BuildingPreferences.Angles.Contains(Preferences.Degrees))
             Preferences.Degrees = 15;
-        browser = new FurnitureCatalogBrowser(connection.Resolver);
+        browser = new FurnitureCatalogBrowser(connection.Resolver,
+            new FurniturePickerCache(connection.Storage.Layout.ConfigDirectory, connection.GameVersion, FurnitureAssetStamp.Read));
     }
 
     /// <summary>Draws the tab's content. The main window handles scrolling over scrub fields.</summary>
@@ -200,7 +202,9 @@ internal sealed partial class FurnitureWindow
     private void DrawCatalogue(bool connected, SceneLocation? here)
     {
         var chair = previewInitialized ? null : DefaultPreview(connection.Resolver.Catalog);
-        browser.Poll(chair?.Identity);
+        browser.Poll(checkingPreview?.Identity ?? chair?.Identity);
+        if (checkingPreview is { } requested && browser.Inspected(requested.Identity) != null)
+            SelectCatalogue(requested);
         if (!previewInitialized && (chair == null || browser.Selected != null || browser.Inspected(chair.Identity) != null))
         {
             previewInitialized = true;
@@ -256,6 +260,14 @@ internal sealed partial class FurnitureWindow
         ImGui.SameLine();
         SourceRadio("Outdoor", FurnitureSourceFilter.Outdoor);
         ImGui.Checkbox("Favorites only", ref favoritesOnly);
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Rescan"))
+        {
+            checkingPreview ??= browser.Selected;
+            browser.Rescan();
+            selectedSupport = null;
+            previewInitialized = checkingPreview != null;
+        }
         if (!savedPreferences)
             ImGui.TextColored(Bad, "Could not save preferences.");
         var changed = browser.SetFilter(catalogSearch.Query, sourceFilter, favoritesOnly ? Preferences.Favorites : null);
@@ -299,18 +311,20 @@ internal sealed partial class FurnitureWindow
 
     private void SelectCatalogue(FurnitureCatalogRow row)
     {
-        if (!browser.Select(row))
-            return;
+        previewInitialized = true;
         selectedSupport = browser.Inspected(row.Identity);
+        checkingPreview = selectedSupport == null ? row : null;
+        if (!browser.Select(row)) browser.Select(null);
     }
 
     private void DrawCatalogueSelection(bool connected, SceneLocation? here)
     {
         var selected = browser.Selected;
-        var player = pose();
-        var blocked = selected is null || selectedSupport is null
+        var target = pose()?.NewPlacement(here);
+        var blocked = checkingPreview != null ? "Checking furniture…"
+            : selected is null || selectedSupport is null
             ? "Choose an item to preview."
-            : PlaceBlock.Reason(connected, here is not null && player is not null,
+            : PlaceBlock.Reason(connected, target is not null,
                 selectedSupport.IsSupported ? null : selectedSupport.Describe(), connection.Gizmo.View.CanEdit);
         if (selectedSupport is { IsSupported: false } unsupported)
             ImGui.TextWrapped(unsupported.Describe() + " Choose a different item.");
@@ -320,28 +334,28 @@ internal sealed partial class FurnitureWindow
             ImGui.TextDisabled("Sound unavailable");
         using (ImRaii.Disabled(blocked is not null || Volatile.Read(ref pending) > 0))
         {
-            if (ImGui.Button("Place furniture") && selected is not null && player is not null)
-                Send(connection.Editor.PlaceAsync(here, selected.Identity, player.Position, player.Rotation),
+            if (ImGui.Button("Place furniture") && selected is not null && target is { } placement)
+                Send(connection.Editor.PlaceAsync(here, selected.Identity, placement.Position, placement.Rotation),
                     $"Placed {selected.Name}.");
         }
-        HumanLookControls.ItemTooltip(blocked ?? "Places the previewed item where you stand.");
+        HumanLookControls.ItemTooltip(blocked ?? "Places the previewed item two yalms ahead.");
         PanelWidgets.NextButton("Place light");
         DrawPlaceLight(connected, here);
     }
 
     private void DrawPlaceLight(bool connected, SceneLocation? here)
     {
-        var player = pose();
-        var blocked = PlaceBlock.Reason(connected, here is not null && player is not null, null,
+        var target = pose()?.NewPlacement(here, pointLight: true);
+        var blocked = PlaceBlock.Reason(connected, target is not null, null,
             connection.Gizmo.View.CanEdit);
         using (ImRaii.Disabled(blocked is not null || Volatile.Read(ref pending) > 0))
         {
-            if (ImGui.Button("Place light") && player is not null)
-                Send(connection.Editor.PlaceLightAsync(here, player.Position), "Placed a light.");
+            if (ImGui.Button("Place light") && target is { } placement)
+                Send(connection.Editor.PlaceLightAsync(here, placement.Position), "Placed a light.");
         }
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             ImGui.SetTooltip(blocked ??
-                $"A white point light where you stand (brightness {LightLimits.DefaultIntensity:0.##}, range {LightLimits.DefaultRange:0.##} yalms).");
+                $"A white point light two yalms ahead and 1.5 yalms above your feet (brightness {LightLimits.DefaultIntensity:0.##}, range {LightLimits.DefaultRange:0.##} yalms).");
     }
 
     private string PlacedName(AuthoritativeObjectState state) =>

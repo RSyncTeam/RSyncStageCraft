@@ -1247,6 +1247,15 @@ public sealed class HumanSharedHostTests : IDisposable
     }
 
     [Fact]
+    public async Task HumanPlacementCannotSendToAPreviousScene()
+    {
+        var human = Human(1, 1);
+        var result = await host.PlaceLookAsync(new SceneLocation(129, null), human.AppearanceBundleId, default, 0f);
+        Assert.Equal(ServerCommandStatus.Invalid, result.Status);
+        Assert.Empty(sent);
+    }
+
+    [Fact]
     public async Task TheSettingsSendOneDisplayUpdateFromTheShownRevisionAndANewHumanIsCreatedHidden()
     {
         var human = Human(1, 1);

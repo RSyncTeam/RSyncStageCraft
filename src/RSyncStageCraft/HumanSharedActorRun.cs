@@ -1584,7 +1584,13 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
             return new ServerCommandResult(ServerCommandStatus.Invalid, Detail: "The plugin is unloading.");
         // No create is sent while the host could not draw any human here (load refusal, latched STOP, retained holds).
         var block = PlaceBlock;
-        var result = await HumanPlaceGuard.PlaceAsync(block, () => CountedAsync(() => services.Editor.PlaceHumanAsync(here, bundleId, position, yaw, stopping.Token)))
+        var serial = services.Session?.Invoke();
+        var result = await HumanPlaceGuard.PlaceAsync(block, () => CountedAsync(() =>
+            // Acquiring storage can yield while the player changes location or reconnects.
+            here is { IsValid: true } && here == services.Here() && serial == services.Session?.Invoke()
+                ? services.Editor.PlaceHumanAsync(here, bundleId, position, yaw, stopping.Token)
+                : Task.FromResult(new ServerCommandResult(ServerCommandStatus.Invalid,
+                    Detail: "Location or connection changed. Choose Place again."))))
             .ConfigureAwait(false);
         if (block is not null)
         {

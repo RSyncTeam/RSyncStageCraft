@@ -378,6 +378,13 @@ public sealed class ClientAuthenticationCoordinator
             trackRequest);
     }
 
+    internal Guid NextPollId(ClientAuthenticationConnection source)
+    {
+        lock (gate)
+            return entry is not null && ReferenceEquals(entry.Connection, source)
+                ? entry.Requests?.NextPollId() ?? Guid.Empty : Guid.Empty;
+    }
+
     public ClientControlRequestSnapshot GetControlRequestState(ClientAuthenticationConnection? source)
     {
         lock (gate)

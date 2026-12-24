@@ -1,8 +1,11 @@
+using System.Numerics;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using Lumina.Excel.Sheets;
+using RSyncStageCraft.Core.Furniture;
 using RSyncStageCraft.Core.Location;
+using RSyncStageCraft.Core.Protocol;
 
 namespace RSyncStageCraft.Adapters;
 
@@ -22,7 +25,20 @@ internal sealed record ClientPlace(ClientLocation Location, LocationNames Names)
 }
 
 /// <summary>Where the local player stands and faces (radians around the vertical axis).</summary>
-internal sealed record PlayerPose(System.Numerics.Vector3 Position, float Rotation);
+internal sealed record PlayerPose(Vector3 Position, float Rotation, SceneLocation? Scene)
+{
+    // Only the four shared Place buttons use this offset. The editor accepts exact world positions.
+    internal (Vector3 Position, float Rotation)? NewPlacement(SceneLocation? here, bool pointLight = false)
+    {
+        if (here is not { IsValid: true } || Scene != here ||
+            !FurnitureTransforms.IsValidPosition(Position) || !float.IsFinite(Rotation))
+            return null;
+
+        var (sin, cos) = MathF.SinCos(Rotation);
+        var target = Position + new Vector3(2f * sin, pointLight ? 1.5f : 0f, 2f * cos);
+        return FurnitureTransforms.IsValidPosition(target) ? (target, Rotation) : null;
+    }
+}
 
 internal sealed class DalamudLocationProvider : IDisposable
 {
@@ -82,12 +98,13 @@ internal sealed class DalamudLocationProvider : IDisposable
     {
         if (Volatile.Read(ref disposed) != 0)
             return;
-        Volatile.Write(ref pose, SamplePose());
         var location = Sample();
-        if (location == sampled)
+        var changed = location != sampled;
+        var place = !changed ? Current : location is null ? null : new ClientPlace(location, NamesFor(location));
+        Volatile.Write(ref pose, SamplePose(place?.Scene));
+        if (!changed)
             return;
         sampled = location;
-        var place = location is null ? null : new ClientPlace(location, NamesFor(location));
         Volatile.Write(ref current, place);
         try
         {
@@ -99,12 +116,12 @@ internal sealed class DalamudLocationProvider : IDisposable
         }
     }
 
-    private PlayerPose? SamplePose()
+    private PlayerPose? SamplePose(SceneLocation? scene)
     {
         try
         {
             return objects.LocalPlayer is { } player
-                ? new PlayerPose(player.Position, player.Rotation)
+                ? new PlayerPose(player.Position, player.Rotation, scene)
                 : null;
         }
         catch (Exception)
