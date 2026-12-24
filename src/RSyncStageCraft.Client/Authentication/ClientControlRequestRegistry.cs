@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using RSyncStageCraft.Core.Protocol;
 using RSyncStageCraft.Core.Receiver;
 
@@ -98,8 +99,9 @@ internal readonly record struct ClientControlRequestRegistration(
 /// <summary>
 /// Owned by one established authentication entry. Request IDs are single-use
 /// within that exact binding, including after completion or local abandonment:
-/// version 1 replies carry no local generation that could distinguish reused
-/// IDs. A finite lifetime budget requires a fresh connection when exhausted.
+/// replies carry no local generation that could distinguish reused IDs.
+/// Sequential polls use one retained range. Other IDs retain their individual
+/// lifetime slots. Both representations reject replay across all request kinds.
 /// All work is bounded metadata; no timer, provider, or callback runs here.
 /// </summary>
 internal sealed class ClientControlRequestRegistry
@@ -109,6 +111,10 @@ internal sealed class ClientControlRequestRegistry
     private readonly ClientControlRequestLimits limits;
     private readonly Dictionary<Guid, PendingRequest> pending = new();
     private readonly HashSet<Guid> identifiers = new();
+    private readonly Guid pollPrefix = Guid.NewGuid();
+    private uint lastPoll;
+    private uint proposedPoll;
+    private int RetainedCount => identifiers.Count + (lastPoll == 0 ? 0 : 1);
     private long generation;
     private bool retired;
 
@@ -122,7 +128,37 @@ internal sealed class ClientControlRequestRegistry
 
     internal ClientControlRequestSnapshot Snapshot
     {
-        get { lock (gate) return new(pending.Count, identifiers.Count, retired); }
+        get { lock (gate) return new(pending.Count, RetainedCount, retired); }
+    }
+
+    // The serialized poller asks for the next ID. Only Register commits it.
+    // Skip any IDs already occupied by externally supplied requests.
+    internal Guid NextPollId()
+    {
+        lock (gate)
+        {
+            if (retired) return Guid.Empty;
+            Span<byte> bytes = stackalloc byte[16];
+            pollPrefix.TryWriteBytes(bytes);
+            proposedPoll = lastPoll;
+            while (proposedPoll < uint.MaxValue)
+            {
+                BinaryPrimitives.WriteUInt32BigEndian(bytes[12..], ++proposedPoll);
+                var id = new Guid(bytes);
+                if (!identifiers.Contains(id)) return id;
+            }
+            return Guid.Empty;
+        }
+    }
+
+    private uint PollOrdinal(Guid id)
+    {
+        Span<byte> prefix = stackalloc byte[16];
+        Span<byte> bytes = stackalloc byte[16];
+        pollPrefix.TryWriteBytes(prefix);
+        id.TryWriteBytes(bytes);
+        return bytes[..12].SequenceEqual(prefix[..12])
+            ? BinaryPrimitives.ReadUInt32BigEndian(bytes[12..]) : 0;
     }
 
     internal ClientControlRequestRegistration Register(Guid requestId,
@@ -143,14 +179,20 @@ internal sealed class ClientControlRequestRegistry
                 (kind is ClientControlRequestKind.CreateObject or ClientControlRequestKind.UpdateObject or ClientControlRequestKind.DeleteObject
                     ? mutationRequest?.IsValidFor(kind) != true : mutationRequest is not null))
                 return new(ClientControlRequestRegistrationStatus.InvalidRequest);
-            if (identifiers.Contains(requestId))
+            var ordinal = PollOrdinal(requestId);
+            if ((ordinal != 0 && ordinal <= lastPoll) || identifiers.Contains(requestId))
                 return new(ClientControlRequestRegistrationStatus.DuplicateRequest);
             if (pending.Count >= limits.MaximumPending)
                 return new(ClientControlRequestRegistrationStatus.PendingCapacityExceeded);
-            if (identifiers.Count >= limits.MaximumRetainedIds)
+            var sequential = kind == ClientControlRequestKind.Events && ordinal > lastPoll &&
+                ordinal == proposedPoll;
+            if ((!sequential || lastPoll == 0) && RetainedCount >= limits.MaximumRetainedIds)
                 return new(ClientControlRequestRegistrationStatus.RequestBudgetExhausted);
             var receipt = new ClientControlRequestReceipt(requestId, kind, sceneId, binding, ++generation, eventRequest, mutationRequest, sceneOperation);
-            identifiers.Add(requestId);
+            if (sequential)
+                lastPoll = ordinal;
+            else
+                identifiers.Add(requestId);
             pending.Add(requestId, new(receipt));
             return new(ClientControlRequestRegistrationStatus.Registered, receipt);
         }
@@ -370,6 +412,7 @@ internal sealed class ClientControlRequestRegistry
             retired = true;
             pending.Clear();
             identifiers.Clear();
+            lastPoll = 0;
         }
     }
 }

@@ -171,6 +171,17 @@ public sealed class FurnitureSupportResolver
     private readonly IFurnitureAssetReader assets;
     private readonly object gate = new();
     private readonly Dictionary<string, FurnitureSupport> cache = new(StringComparer.Ordinal);
+    private long generation;
+    internal long Generation { get { lock (gate) return generation; } }
+
+    internal void Rescan()
+    {
+        lock (gate)
+        {
+            generation++;
+            cache.Clear();
+        }
+    }
 
     private readonly VisualCapabilities capabilities;
 
@@ -211,12 +222,19 @@ public sealed class FurnitureSupportResolver
 
     public FurnitureSupport Resolve(string? identity) => Resolve(identity, default);
 
-    internal FurnitureSupport Resolve(string? identity, CancellationToken cancellation)
+    internal FurnitureSupport Resolve(string? identity, CancellationToken cancellation) =>
+        Resolve(identity, cancellation, null);
+
+    internal FurnitureSupport Resolve(string? identity, CancellationToken cancellation, long? expectedGeneration)
     {
         if (identity is null || !FurnitureIdentity.IsCanonical(identity))
             return new(FurnitureSupportStatus.InvalidIdentity);
+        long started;
         lock (gate)
         {
+            started = generation;
+            if (expectedGeneration.HasValue && expectedGeneration.Value != started)
+                return new(FurnitureSupportStatus.LayoutUnreadable);
             if (cache.TryGetValue(identity, out var cached))
                 return cached;
         }
@@ -230,6 +248,7 @@ public sealed class FurnitureSupportResolver
         cancellation.ThrowIfCancellationRequested();
         lock (gate)
         {
+            if (started != generation) return new(FurnitureSupportStatus.LayoutUnreadable);
             // A concurrent spawn and catalogue read must agree even if one read failed.
             if (cache.TryGetValue(identity, out var published)) return published;
             if (resolved.Row != null && cache.Count < MaximumCachedResults)

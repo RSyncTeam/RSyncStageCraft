@@ -45,6 +45,7 @@ public sealed record ServerCommandResult(
         ServerCommandStatus.Rejected => DescribeRejection(RejectReason),
         ServerCommandStatus.NotConnected when OutcomeUnknown =>
             "No reply received. Check the shared state after reconnecting before editing again.",
+        ServerCommandStatus.NotConnected when !string.IsNullOrWhiteSpace(Detail) => Detail,
         ServerCommandStatus.NotConnected => "Not connected to the server.",
         ServerCommandStatus.Busy => "Still sending earlier changes; try again.",
         // The editor's own reason when it gave one (FurnitureEditor details).
@@ -95,6 +96,7 @@ public sealed record ServerCommandResult(
 
 internal sealed class PendingServerCommand(object request, Guid requestId, CancellationToken caller)
 {
+    internal bool Claimed { get; set; }
     internal CancellationToken Caller { get; } = caller;
     internal object Request { get; } = request;
     internal Guid RequestId { get; } = requestId;

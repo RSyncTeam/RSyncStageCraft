@@ -289,23 +289,23 @@ internal sealed class ActorWindow
         ImGui.TextUnformatted($"Selected: {name} (#{baseId})");
         HumanLookControls.Info($"{chosen.KindName} · {chosen.ModelCode} · #{baseId}");
 
-        var blocked = PlaceBlock.Reason(connected, here is not null && pose() is not null, null,
+        var target = pose()?.NewPlacement(here);
+        var blocked = PlaceBlock.Reason(connected, target is not null, null,
             connection.Gizmo.View.CanEdit);
         // Coexistence: with a human here, humans and creatures share the actor limit; nothing is sent when it is full (the server refuses it anyway).
         var coexistence = blocked is null ? HumanCoexistence.CreaturePlaceRefusal(humans.Here(here).Count, CreaturesHere(here)) : null;
         blocked ??= coexistence;
         using (ImRaii.Disabled(blocked is not null || Volatile.Read(ref pending) > 0))
         {
-            if (ImGui.Button("Place creature"))
+            if (ImGui.Button("Place creature") && target is { } placement)
             {
-                var player = pose()!;
-                Send(connection.Editor.PlaceActorAsync(here, baseId, player.Position, player.Rotation),
+                Send(connection.Editor.PlaceActorAsync(here, baseId, placement.Position, placement.Rotation),
                     $"Placed {name}.");
             }
         }
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             ImGui.SetTooltip(blocked ??
-                $"Where you stand, facing your way, at scale 1. At most {ActorCapacityPolicy.ActiveMaximumActorsPerScene} actors per scene.");
+                $"Two yalms ahead, facing your way, at scale 1. At most {ActorCapacityPolicy.ActiveMaximumActorsPerScene} actors per scene.");
         if (blocked is not null)
             ImGui.TextColored(Waiting, blocked);
     }

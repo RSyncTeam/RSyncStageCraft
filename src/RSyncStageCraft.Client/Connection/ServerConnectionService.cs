@@ -256,8 +256,29 @@ public sealed class ServerConnectionService : IAsyncDisposable
         }
         Wake();
         return !expected.HasValue && cancellationToken.CanBeCanceled
-            ? pending.Completion.Task.WaitAsync(cancellationToken)
+            ? WaitForEditAsync(pending)
             : pending.Completion.Task;
+    }
+
+    private async Task<ServerCommandResult> WaitForEditAsync(PendingServerCommand pending)
+    {
+        try
+        {
+            return await pending.Completion.Task.WaitAsync(pending.Caller).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (pending.Caller.IsCancellationRequested)
+        {
+            // A queued edit will be skipped. Once the sender has claimed it,
+            // cancelling the wait cannot undo the edit or guarantee its outcome.
+            lock (gate)
+            {
+                if (pending.Completion.Task.IsCompletedSuccessfully)
+                    return pending.Completion.Task.Result;
+                if (!pending.Claimed)
+                    throw;
+            }
+            return new(ServerCommandStatus.NotConnected) { OutcomeUnknown = true };
+        }
     }
 
     /// <summary>Drop the current connection (if any) and connect again, also after a refusal.</summary>
@@ -413,14 +434,14 @@ public sealed class ServerConnectionService : IAsyncDisposable
                     case OutcomeKind.Restart:
                         // Settings changed, dependencies changed, or a fresh
                         // snapshot is needed: go round again almost at once.
-                        await WaitAsync(TimeSpan.FromMilliseconds(250), WakeTask(), token).ConfigureAwait(false);
+                        await WaitAsync(TimeSpan.FromMilliseconds(250), RetryWakeTask(), token).ConfigureAwait(false);
                         break;
                     case OutcomeKind.Lost:
                         failures++;
                         var delay = Backoff(failures);
                         Publish(new(ServerConnectionState.Unreachable, outcome.Detail,
                             RetryAt: time.GetUtcNow() + delay));
-                        await WaitAsync(delay, WakeTask(), token).ConfigureAwait(false);
+                        await WaitAsync(delay, RetryWakeTask(), token).ConfigureAwait(false);
                         break;
                 }
             }
@@ -437,7 +458,7 @@ public sealed class ServerConnectionService : IAsyncDisposable
                 log?.Invoke($"RSC connection loop error: {exception.GetType().Name}");
                 Publish(new(ServerConnectionState.Unreachable,
                     "Unexpected error; retrying.", RetryAt: time.GetUtcNow() + delay));
-                try { await WaitAsync(delay, WakeTask(), token).ConfigureAwait(false); }
+                try { await WaitAsync(delay, RetryWakeTask(), token).ConfigureAwait(false); }
                 catch (OperationCanceledException) { break; }
             }
         }
@@ -624,26 +645,30 @@ public sealed class ServerConnectionService : IAsyncDisposable
         DateTimeOffset nextDependencyCheck,
         CancellationToken token)
     {
-        var acknowledged = new ServerSequence(0);
+        // Acknowledge only admitted cursors, before any poll delay. The
+        // advertised head can include changes this client has not received.
+        async Task<Outcome?> AcknowledgeAsync()
+        {
+            token.ThrowIfCancellationRequested();
+            if (CheckSettings(connected) is { } changed)
+                return changed;
+            var ack = await runtime.Authentication.SendControlAsync(connected.Connection, connected.Socket,
+                new ObjectStreamAcknowledgement(cursor), token).ConfigureAwait(false);
+            return ack.Sent ? null : Outcome.Lost(ConnectionText.LostConnection);
+        }
+
+        if (cursor.Value > 0 && await AcknowledgeAsync().ConfigureAwait(false) is { } initialFailure)
+            return initialFailure;
         while (true)
         {
             token.ThrowIfCancellationRequested();
             if (CheckSettings(connected) is { } changed)
                 return changed;
-            // Protocol 8 acknowledgements are one-way. Report the admitted
-            // snapshot/event cursor, never the server's advertised head.
-            if (cursor.Value > acknowledged.Value)
-            {
-                var ack = await runtime.Authentication.SendControlAsync(connected.Connection, connected.Socket,
-                    new ObjectStreamAcknowledgement(cursor), token).ConfigureAwait(false);
-                if (!ack.Sent)
-                    return Outcome.Lost(ConnectionText.LostConnection);
-                acknowledged = cursor;
-            }
             if (await SendPendingCommandsAsync(connected, token).ConfigureAwait(false) is { } commandLost)
                 return commandLost;
-            if (Interlocked.Exchange(ref dependencyCheckRequested, 0) == 1 ||
-                time.GetUtcNow() >= nextDependencyCheck)
+            var checkedDependencies = Interlocked.Exchange(ref dependencyCheckRequested, 0) == 1 ||
+                time.GetUtcNow() >= nextDependencyCheck;
+            if (checkedDependencies)
             {
                 var deps = await dependencies(token).ConfigureAwait(false);
                 await runtime.UpdateReadinessAsync(deps, token).ConfigureAwait(false);
@@ -652,7 +677,10 @@ public sealed class ServerConnectionService : IAsyncDisposable
                 nextDependencyCheck = time.GetUtcNow() + options.DependencyRecheckInterval;
             }
 
-            var request = new ObjectEventBatchRequest(Guid.NewGuid(), cursor, options.MaximumEventsPerRequest);
+            var pollId = runtime.Authentication.NextPollId(connected.Connection);
+            if (pollId == Guid.Empty)
+                return Outcome.Restart();
+            var request = new ObjectEventBatchRequest(pollId, cursor, options.MaximumEventsPerRequest);
             var reply = await RequestAsync(connected, request, request.RequestId, token).ConfigureAwait(false);
             if (reply.Outcome is { } lost)
                 return lost;
@@ -665,6 +693,8 @@ public sealed class ServerConnectionService : IAsyncDisposable
                         case ObjectEventBatchCompletionStatus.Advanced:
                             cursor = batch.DeliveredThrough;
                             PublishSync(connected, cursor, ready: !batch.HasMore);
+                            if (await AcknowledgeAsync().ConfigureAwait(false) is { } ackFailure)
+                                return ackFailure;
                             if (batch.HasMore)
                                 continue;
                             break;
@@ -687,7 +717,18 @@ public sealed class ServerConnectionService : IAsyncDisposable
                     return Outcome.Lost(ConnectionText.LostConnection);
             }
 
-            await WaitAsync(options.PollInterval, WakeTask(), token).ConfigureAwait(false);
+            // The edit may have signalled while we awaited the batch. Check
+            // the queue and take the next notification under the same lock.
+            Task notification;
+            lock (gate)
+            {
+                // A dependency callback may itself request another check.
+                // Permit at most one extra immediate pass for that signal.
+                if (commands.Count != 0 || (!checkedDependencies && Volatile.Read(ref dependencyCheckRequested) != 0))
+                    continue;
+                notification = wake.Task;
+            }
+            await WaitAsync(options.PollInterval, notification, token).ConfigureAwait(false);
         }
     }
 
@@ -741,11 +782,12 @@ public sealed class ServerConnectionService : IAsyncDisposable
             {
                 if (!commands.TryDequeue(out next))
                     break;
-            }
-            if (next.Caller.IsCancellationRequested)
-            {
-                next.Completion.TrySetCanceled(next.Caller);
-                continue;
+                if (next.Caller.IsCancellationRequested)
+                {
+                    next.Completion.TrySetCanceled(next.Caller);
+                    continue;
+                }
+                next.Claimed = true;
             }
             if (token.IsCancellationRequested)
             {
@@ -770,6 +812,7 @@ public sealed class ServerConnectionService : IAsyncDisposable
                 }
                 next.Completion.TrySetResult(reply.Result switch
                 {
+                    ServerCommandResult local => local,
                     PreviewClearCompleted or RestoreStatusCompleted or SceneOperationCompleted =>
                         new(ServerCommandStatus.Completed) { SceneReply = reply.Result },
                     ObjectMutationCompletion completion => new(ServerCommandStatus.Completed, completion),
@@ -864,7 +907,13 @@ public sealed class ServerConnectionService : IAsyncDisposable
             // Request IDs are single-use per connection and the per-connection
             // budget is finite by design: start a fresh connection when spent.
             if (sent.RequestRegistration == ClientControlRequestRegistrationStatus.RequestBudgetExhausted)
-                return (null, Outcome.Restart());
+                return (null, Outcome.Restart("Request capacity reached. Change not sent."));
+            if (!sent.Terminal && (sent.Status == ClientControlSendStatus.InvalidMessage ||
+                (sent.Status == ClientControlSendStatus.RequestRefused &&
+                 sent.RequestRegistration is ClientControlRequestRegistrationStatus.InvalidRequest or
+                     ClientControlRequestRegistrationStatus.DuplicateRequest)))
+                return (new ServerCommandResult(ServerCommandStatus.Invalid,
+                    Detail: "Invalid or duplicate change. Nothing was sent."), null);
             log?.Invoke($"RSC lost the connection while sending ({sent.Status}).");
             return (null, Outcome.Lost(ConnectionText.LostConnection));
         }
@@ -1041,6 +1090,12 @@ public sealed class ServerConnectionService : IAsyncDisposable
         token.ThrowIfCancellationRequested();
     }
 
+    private Task RetryWakeTask()
+    {
+        lock (gate)
+            return reconnectRequested ? Task.CompletedTask : wake.Task;
+    }
+
     private TimeSpan Backoff(int failures)
     {
         var exponent = Math.Clamp(failures - 1, 0, 10);
@@ -1105,7 +1160,7 @@ public sealed class ServerConnectionService : IAsyncDisposable
         internal static Outcome Lost(string detail) => new(OutcomeKind.Lost, detail);
         internal static Outcome Refused(string detail) => new(OutcomeKind.Refused, detail);
         internal static Outcome Dropped(string detail) => new(OutcomeKind.Dropped, detail);
-        internal static Outcome Restart() => new(OutcomeKind.Restart, string.Empty);
+        internal static Outcome Restart(string detail = "") => new(OutcomeKind.Restart, detail);
     }
 }
 

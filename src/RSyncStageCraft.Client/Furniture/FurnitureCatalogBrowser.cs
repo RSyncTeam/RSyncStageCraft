@@ -35,6 +35,61 @@ public sealed class FurnitureCatalogBrowser : IDisposable
 
     public int Remaining => resolver == null ? 0 : catalog.Count - checkedRows;
 
+    private readonly FurniturePickerCache? cache;
+    private Task<FurnitureHint[]?>? loading;
+    private Task? saving;
+    private FurnitureHint[]? hints;
+    private bool changedHints;
+    private bool discardBatch;
+    private readonly Dictionary<string, int> listedHints = new(StringComparer.Ordinal);
+
+    internal FurnitureCatalogBrowser(FurnitureSupportResolver resolver, FurniturePickerCache cache) : this(resolver)
+    {
+        if (catalog.Count is > 0 and <= FurnitureSupportResolver.MaximumCachedResults)
+        {
+            this.cache = cache;
+            loading = Task.Run(() => cache.Read(catalog));
+        }
+    }
+
+    internal void Rescan()
+    {
+        if (stopping || resolver == null) return;
+        discardBatch = pending != null;
+        resolver.Rescan();
+        inspected.Clear();
+        listedHints.Clear();
+        eligible.Clear();
+        visible.Clear();
+        silent.Clear();
+        Selected = null;
+        checkedRows = 0;
+        dirty = true;
+        if (cache != null)
+        {
+            hints = new FurnitureHint[catalog.Count];
+            changedHints = true;
+        }
+    }
+
+    private static FurnitureHint Classify(FurnitureSupport support) => support switch
+    {
+        { IsSupported: true } => support.SoundUnavailable ? FurnitureHint.Silent : FurnitureHint.Visible,
+        // Missing nested files and malformed layouts can also produce Multipart.
+        // Persist a negative only when a complete model plan proves the exclusion.
+        { Status: FurnitureSupportStatus.Multipart, Parts.Count: > 1 } or
+        { Status: FurnitureSupportStatus.RuntimeUnavailable } => FurnitureHint.Hidden,
+        _ => FurnitureHint.Unknown,
+    };
+
+    private void Save()
+    {
+        if (!changedHints || cache == null || hints == null || saving is { IsCompleted: false }) return;
+        var snapshot = hints.ToArray();
+        changedHints = false;
+        saving = Task.Run(() => cache.Save(catalog, snapshot));
+    }
+
     // Only the owner thread publishes rows, changes selection or reads filters.
     // The worker gets immutable identities and the read-only game file resolver.
     private readonly Dictionary<string, FurnitureSupport> inspected = new(StringComparer.Ordinal);
@@ -47,22 +102,56 @@ public sealed class FurnitureCatalogBrowser : IDisposable
     public void Poll(string? priority = null, bool scan = true)
     {
         if (stopping || resolver == null) return;
+        if (loading is { IsCompleted: true })
+        {
+            var loaded = loading.GetAwaiter().GetResult();
+            loading = null;
+            hints ??= loaded ?? new FurnitureHint[catalog.Count];
+        }
         if (pending != null)
         {
             if (!pending.IsCompleted) return;
             var finished = pending;
             pending = null;
-            foreach (var (identity, result) in finished.GetAwaiter().GetResult())
+            var results = finished.GetAwaiter().GetResult();
+            if (discardBatch)
+            {
+                discardBatch = false;
+            }
+            else foreach (var (identity, result) in results)
+            {
                 inspected.TryAdd(identity, result);
+                // A rechecked selection can invalidate a previously listed hint.
+                if (!listedHints.Remove(identity, out var index)) continue;
+                var row = catalog.Rows[index];
+                if (!result.IsSupported)
+                {
+                    eligible.Remove(row);
+                    visible.Remove(row);
+                }
+                if (result.IsSupported && result.SoundUnavailable) silent.Add(identity);
+                else silent.Remove(identity);
+                Remember(index, Classify(result));
+            }
         }
+        scan &= loading == null;
         if (scan)
         {
-            for (var i = 0; i < 4 && Remaining > 0; i++)
+            var start = Stopwatch.GetTimestamp();
+            for (var i = 0; i < (hints == null ? 4 : 128) && Remaining > 0; i++)
             {
                 var row = catalog.Rows[checkedRows];
-                if (!inspected.TryGetValue(row.Identity, out var result)) break;
-                Publish(row, result);
+                if (inspected.TryGetValue(row.Identity, out var result))
+                    Publish(row, result);
+                else if (hints != null && hints[checkedRows] != FurnitureHint.Unknown)
+                {
+                    if (hints[checkedRows] != FurnitureHint.Hidden) listedHints[row.Identity] = checkedRows;
+                    Publish(row, hints[checkedRows]);
+                }
+                else break;
+                if (Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 1) break;
             }
+            if (Remaining == 0) Save();
         }
         var urgent = priority != null && !inspected.ContainsKey(priority) && catalog.Find(priority).Row != null;
         if (!urgent && (!scan || Remaining == 0)) return;
@@ -70,21 +159,23 @@ public sealed class FurnitureCatalogBrowser : IDisposable
         if (urgent) work.Add(priority!);
         if (scan)
         {
-            for (var i = checkedRows; i < Math.Min(checkedRows + 4, catalog.Count) && work.Count < 4; i++)
+            for (var i = checkedRows; i < Math.Min(checkedRows + (hints == null ? 4 : 128), catalog.Count) && work.Count < 4; i++)
             {
+                if (hints != null && hints[i] != FurnitureHint.Unknown) continue;
                 var id = catalog.Rows[i].Identity;
                 if (!inspected.ContainsKey(id) && !work.Contains(id)) work.Add(id);
             }
         }
         if (work.Count == 0) return;
         var token = shutdown.Token;
+        var generation = resolver.Generation;
         pending = Task.Run(() =>
         {
             var results = new List<(string, FurnitureSupport)>(work.Count);
             foreach (var id in work)
             {
                 if (token.IsCancellationRequested) break;
-                try { results.Add((id, resolver.Resolve(id, token))); }
+                try { results.Add((id, resolver.Resolve(id, token, generation))); }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
@@ -102,7 +193,14 @@ public sealed class FurnitureCatalogBrowser : IDisposable
         stopping = true;
         shutdown.Cancel();
         // Drain the current read before releasing plugin services. Never publish after unload.
-        try { pending?.GetAwaiter().GetResult(); }
+        try
+        {
+            pending?.GetAwaiter().GetResult();
+            loading?.GetAwaiter().GetResult();
+            saving?.GetAwaiter().GetResult();
+            Save();
+            saving?.GetAwaiter().GetResult();
+        }
         catch (Exception ex) when (ex is not OutOfMemoryException) { /* Observe abandoned batch. */ }
         finally
         {
@@ -113,10 +211,24 @@ public sealed class FurnitureCatalogBrowser : IDisposable
 
     private void Publish(FurnitureCatalogRow row, FurnitureSupport support)
     {
+        var hint = Classify(support);
+        Remember(checkedRows, hint);
+        Publish(row, hint);
+    }
+
+    private void Remember(int index, FurnitureHint hint)
+    {
+        if (hints == null || hints[index] == hint) return;
+        hints[index] = hint;
+        changedHints = true;
+    }
+
+    private void Publish(FurnitureCatalogRow row, FurnitureHint hint)
+    {
         checkedRows++;
-        if (!support.IsSupported) return;
+        if (hint is not (FurnitureHint.Visible or FurnitureHint.Silent)) return;
         eligible.Add(row);
-        if (support.SoundUnavailable) silent.Add(row.Identity);
+        if (hint == FurnitureHint.Silent) silent.Add(row.Identity);
         if (Matches(row)) visible.Add(row);
     }
 
