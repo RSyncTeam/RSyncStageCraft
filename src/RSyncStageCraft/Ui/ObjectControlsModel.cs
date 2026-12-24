@@ -311,13 +311,13 @@ internal sealed class ListFollow
     /// selection change, or null when nothing is due (no change, the row is
     /// not in this list, or it is already fully visible).
     /// </summary>
-    internal float? Due(int changes, int index, float pitch, float scrollY, float visibleHeight)
+    internal float? Due(int changes, int index, float pitch, float scrollY, float visibleHeight, bool awaitingRow = false)
     {
         if (changes == seen)
             return null;
         if (index < 0)
         {
-            seen = changes;
+            if (!awaitingRow) seen = changes;
             return null;
         }
         seen = changes;

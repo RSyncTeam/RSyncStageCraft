@@ -16,6 +16,7 @@ public sealed class NewPlacementTests
         {
             (0f, 4f, -1f), (MathF.PI / 2, 6f, -3f), (-MathF.PI / 2, 2f, -3f),
             (MathF.PI, 4f, -5f), (MathF.PI / 4, 5.414214f, -1.585786f),
+            (-MathF.PI, 4f, -5f), (-MathF.PI / 4, 2.585786f, -1.585786f),
         })
         {
             var pose = new PlayerPose(new(4, 11, -3), yaw, Here);
@@ -23,7 +24,15 @@ public sealed class NewPlacementTests
             {
                 var target = pose.NewPlacement(Here, light);
                 Assert.True(target.HasValue);
-                Assert.Equal(yaw, target.Value.Rotation);
+                if (light)
+                    Assert.Equal(yaw, target.Value.Rotation);
+                else
+                {
+                    Assert.InRange(target.Value.Rotation, -MathF.PI, MathF.PI);
+                    var (sin, cos) = MathF.SinCos(target.Value.Rotation);
+                    var towardPlayer = Vector3.Normalize(pose.Position - target.Value.Position);
+                    Assert.InRange(Vector3.Distance(towardPlayer, new(sin, 0, cos)), 0f, 0.00001f);
+                }
                 var expected = new Vector3(x, light ? 12.5f : 11f, z);
                 Assert.InRange(Vector3.Distance(expected, target.Value.Position), 0f, 0.00001f);
             }

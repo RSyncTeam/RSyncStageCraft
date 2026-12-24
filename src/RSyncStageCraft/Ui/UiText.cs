@@ -20,7 +20,7 @@ internal static class UiText
     internal const string ListingNewRoot = "Listing the saved looks at the new data root...";
 
     internal const string PlaceNote =
-        "Places the chosen look as a human actor two yalms ahead, facing your way. Placing is separate from Upload & Publish.";
+        "Places the chosen look as a human actor two yalms ahead, facing you. Placing is separate from Upload & Publish.";
 
     /// <summary>
     /// The affected names, quoted, joined as a sentence fragment

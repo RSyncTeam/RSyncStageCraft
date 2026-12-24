@@ -376,6 +376,17 @@ public sealed class ObjectControlsTests
 
     private const int Translate = GizmoScreenExtent.TranslateX | GizmoScreenExtent.TranslateY | GizmoScreenExtent.TranslateZ;
 
+    [Fact]
+    public void TheLocalArrowReachUsesTheObjectsYaw()
+    {
+        var camera = Front(1920, 1080);
+        var world = GizmoScreenExtent.Radius(camera, Vector3.Zero, GizmoScreenExtent.TranslateX);
+        var local = GizmoScreenExtent.Radius(camera, Vector3.Zero, GizmoScreenExtent.TranslateX, MathF.PI / 2);
+        Assert.InRange(world!.Value, 107.99f, 108.01f);
+        Assert.InRange(local!.Value, 11.99f, 12.01f);
+        Assert.Null(GizmoScreenExtent.Radius(camera, Vector3.Zero, Translate, float.NaN));
+    }
+
     [Theory]
     [InlineData(1280f, 1024f)]
     [InlineData(1920f, 1080f)]
@@ -890,9 +901,9 @@ public sealed class ObjectControlsTests
 
         public void EnableInput() => Calls.Add("EnableInput");
 
-        public bool Manipulate(ref Matrix4x4 view, ref Matrix4x4 projection, int operation, ref Matrix4x4 matrix)
+        public bool Manipulate(ref Matrix4x4 view, ref Matrix4x4 projection, int operation, ref Matrix4x4 matrix, bool local)
         {
-            Calls.Add($"Manipulate {operation}");
+            Calls.Add(local ? $"Local {operation}" : $"Manipulate {operation}");
             if (Changes)
                 matrix.M41 += 1;
             return Changes;
@@ -911,7 +922,30 @@ public sealed class ObjectControlsTests
         }
     }
 
+    [Fact]
+    public void GizmoRestoresSharedIdOnException()
+    {
+        var native = new RecordingGizmo();
+        var matrix = Matrix4x4.Identity;
+        Assert.Throws<InvalidOperationException>(() =>
+            GizmoPass.Run(native, 42, 7, Camera, 3, ref matrix, () => throw new InvalidOperationException()));
+        Assert.Equal("SetId -1", native.Calls.Last());
+        Assert.True(native.OtherOwnersInteraction);
+    }
+
     private static readonly GizmoCamera Camera = new(Matrix4x4.Identity, Matrix4x4.Identity, false, new Vector2(1, 2), new Vector2(3, 4));
+
+    [Fact]
+    public void LocalModeIsPassedForThisManipulationOnly()
+    {
+        var native = new RecordingGizmo();
+        var matrix = Matrix4x4.Identity;
+        GizmoPass.Run(native, 42, 7, Camera, 3, ref matrix, local: true);
+        Assert.Contains("Local 3", native.Calls);
+        native.Calls.Clear();
+        GizmoPass.Run(native, 42, 7, Camera, 3, ref matrix);
+        Assert.Contains("Manipulate 3", native.Calls);
+    }
 
     /// <summary>One overlay frame as the overlays run it: the claim first, then the pass.</summary>
     private static GizmoPassResult? Frame(RecordingGizmo native, bool claimedPress, bool dragging, Action? before = null)

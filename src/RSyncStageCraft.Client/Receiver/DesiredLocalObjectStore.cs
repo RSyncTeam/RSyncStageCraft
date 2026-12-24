@@ -7,7 +7,7 @@ namespace RSyncStageCraft.Core.Receiver;
 /// Bounded desired-state store for receiver-side furniture and lights. It is
 /// also the final generation fence used inside dispatched local runtime calls.
 /// </summary>
-public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
+public sealed partial class DesiredLocalObjectStore : ILocalObjectDesiredFence
 {
     private readonly object gate = new();
     private readonly ReceiverApplyAuthority authority;
@@ -347,6 +347,7 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
                     removal.Session == session &&
                     removals.Remove(objectId);
                 if (removedTombstone) completedIds.Remove(objectId);
+                if (removedState) ForgetVisibility(objectId);
                 if (removedState || removedTombstone)
                     removed++;
             }
@@ -440,6 +441,7 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
             if (current.Session != session)
             {
                 RemoveSessionObjectUnsafe(current.Session, current.ObjectId);
+                ForgetVisibility(current.ObjectId);
                 var replacement = new DesiredLocalObjectState(
                     session,
                     state,
@@ -540,6 +542,7 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
 
                 displayStates = null;
                 states.Remove(tombstone.ObjectId);
+                ForgetVisibility(tombstone.ObjectId);
                 RemoveSessionObjectUnsafe(currentState.Session, currentState.ObjectId);
                 var removed = new DesiredLocalObjectRemoval(
                     session,
@@ -758,7 +761,11 @@ public sealed class DesiredLocalObjectStore : ILocalObjectDesiredFence
             foreach (var objectId in incomingIdentities)
             {
                 if (states.Remove(objectId, out var oldState))
+                {
+                    if (oldState.Session != session || !plannedStates.ContainsKey(objectId))
+                        ForgetVisibility(objectId);
                     RemoveSessionObjectUnsafe(oldState.Session, objectId);
+                }
                 completedIds.Remove(objectId);
                 if (removals.Remove(objectId, out var oldRemoval))
                     RemoveSessionObjectUnsafe(oldRemoval.Session, objectId);

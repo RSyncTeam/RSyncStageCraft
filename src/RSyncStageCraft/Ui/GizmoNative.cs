@@ -30,8 +30,7 @@ internal interface IGizmoNative
     /// <summary>The overlays' existing <c>Enable(true)</c>, unchanged; RSC never disables ImGuizmo.</summary>
     void EnableInput();
 
-    /// <summary><c>Manipulate</c> in world mode with the operation's flags (an <c>ImGuizmoOperation</c> value).</summary>
-    bool Manipulate(ref Matrix4x4 view, ref Matrix4x4 projection, int operation, ref Matrix4x4 matrix);
+    bool Manipulate(ref Matrix4x4 view, ref Matrix4x4 projection, int operation, ref Matrix4x4 matrix, bool local);
 
     bool IsUsing();
 
@@ -59,8 +58,9 @@ internal sealed unsafe class DalamudGizmoNative : IGizmoNative
 
     public void EnableInput() => ImGuizmo.Enable(true);
 
-    public bool Manipulate(ref Matrix4x4 view, ref Matrix4x4 projection, int operation, ref Matrix4x4 matrix) =>
-        ImGuizmo.Manipulate(ref view.M11, ref projection.M11, (ImGuizmoOperation)operation, ImGuizmoMode.World, ref matrix.M11);
+    public bool Manipulate(ref Matrix4x4 view, ref Matrix4x4 projection, int operation, ref Matrix4x4 matrix, bool local) =>
+        ImGuizmo.Manipulate(ref view.M11, ref projection.M11, (ImGuizmoOperation)operation,
+            local ? ImGuizmoMode.Local : ImGuizmoMode.World, ref matrix.M11);
 
     public bool IsUsing() => ImGuizmo.IsUsing();
 
@@ -81,22 +81,25 @@ internal readonly record struct GizmoPassResult(bool Changed, bool InUse, bool U
 internal static class GizmoPass
 {
     internal static GizmoPassResult Run(IGizmoNative native, int id, nint drawList, in GizmoCamera camera, int operation,
-        ref Matrix4x4 matrix, Action? beforeManipulate = null)
+        ref Matrix4x4 matrix, Action? beforeManipulate = null, bool local = false)
     {
         ArgumentNullException.ThrowIfNull(native);
         var view = camera.View;
         var projection = camera.Projection;
         native.SetId(id);
-        native.SetDrawList(drawList);
-        native.SetOrthographic(camera.Orthographic);
-        native.SetRect(camera.ViewportPosition.X, camera.ViewportPosition.Y, camera.ViewportSize.X, camera.ViewportSize.Y);
-        native.BeginFrame();
-        native.EnableInput();
-        beforeManipulate?.Invoke();
-        var changed = native.Manipulate(ref view, ref projection, operation, ref matrix);
-        var inUse = native.IsUsing();
-        var usedOrHovered = inUse || native.IsOver();
-        native.SetId(-1);
-        return new GizmoPassResult(changed, inUse, usedOrHovered);
+        try
+        {
+            native.SetDrawList(drawList);
+            native.SetOrthographic(camera.Orthographic);
+            native.SetRect(camera.ViewportPosition.X, camera.ViewportPosition.Y, camera.ViewportSize.X, camera.ViewportSize.Y);
+            native.BeginFrame();
+            native.EnableInput();
+            beforeManipulate?.Invoke();
+            var changed = native.Manipulate(ref view, ref projection, operation, ref matrix, local);
+            var inUse = native.IsUsing();
+            var usedOrHovered = inUse || native.IsOver();
+            return new GizmoPassResult(changed, inUse, usedOrHovered);
+        }
+        finally { native.SetId(-1); }
     }
 }

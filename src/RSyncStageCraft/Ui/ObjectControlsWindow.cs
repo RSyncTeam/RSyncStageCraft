@@ -45,7 +45,6 @@ internal sealed class ObjectControlsWindow : Window
     private int cameraFrame = -1;
     private RscObjectId? cameraTarget;
     private (Vector2? Screen, bool Ready, ScreenRect Viewport, float? Radius) projected;
-    private bool scrubHovered;
 
     internal ObjectControlsWindow(PluginConnection connection, SelectionCoordinator selection, ActorWindow actors,
         FurnitureWindow furniture, RscWindowTracker windows)
@@ -67,7 +66,9 @@ internal sealed class ObjectControlsWindow : Window
     }
 
     /// <summary>The overlays' visibility, from this window's open state only (<see cref="GizmoVisibility"/>).</summary>
-    internal bool GizmoShown => GizmoVisibility.Shown(IsOpen);
+    internal bool GizmoShown => GizmoVisibility.Shown(IsOpen && !Suppressed);
+    internal bool Suppressed { get; set; }
+    public override bool DrawConditions() => !Suppressed;
 
     /// <summary>The placement model (tests and the pre-pass read it).</summary>
     internal ObjectControlsPlacement Placement => placement;
@@ -82,6 +83,7 @@ internal sealed class ObjectControlsWindow : Window
     /// </summary>
     internal void Prepare()
     {
+        connection.ShowGizmo.Observe(selection.Selected, selection.Changes, connection.Service.SessionSerial);
         prepared = null;
         if (!IsOpen || selection.Selected is not { } target)
             return;
@@ -94,10 +96,10 @@ internal sealed class ObjectControlsWindow : Window
 
     public override void PreDraw()
     {
+        connection.ShowGizmo.Observe(selection.Selected, selection.Changes, connection.Service.SessionSerial);
         if (prepared is null || prepared.Value.Target != selection.Selected)
             RefreshIdentity(selection.Selected);
         Size = PlacementSize() / ImGuiHelpers.GlobalScale;
-        Flags = scrubHovered ? BaseFlags | ImGuiWindowFlags.NoScrollWithMouse : BaseFlags;
         PositionCondition = ImGuiCond.Always;
         if (selection.Selected is not { } target)
         {
@@ -118,7 +120,7 @@ internal sealed class ObjectControlsWindow : Window
     public override void Draw()
     {
         windows.Record(RscWindowTracker.ObjectControls, ImGuiWindowState.CurrentWindow(), ImGui.GetWindowPos(), ImGui.GetWindowSize());
-        ScrubControls.BeginFrame();
+        ScrubControls.BeginFrame(EditControls.CurrentContext(connection, selectedState), selection.Changes);
         try
         {
             // Handle the press before the editor sees an inactive field and commits it.
@@ -157,7 +159,7 @@ internal sealed class ObjectControlsWindow : Window
         }
         finally
         {
-            scrubHovered = ScrubControls.AnyHovered;
+            ScrubControls.EndFrame();
         }
     }
 
@@ -243,7 +245,7 @@ internal sealed class ObjectControlsWindow : Window
             case FurnitureState item:
             {
                 var dot = ActorStatusDots.ForNonHuman(connection.Objects.IsDrawn(item.ObjectId),
-                    connection.Furniture.ReportFor(item), null);
+                    connection.Furniture.ReportFor(item), LocalVisibilityReason(target));
                 ActorStatusDots.Draw(dot, ImGui.GetTextLineHeight());
                 Heading($"Furnishing · {selectedName} · {SceneOwnership.ForShared(item.CreatorId, self)}");
                 ActorStatusDots.DrawReason(dot);
@@ -252,7 +254,7 @@ internal sealed class ObjectControlsWindow : Window
             case LightState light:
             {
                 var dot = ActorStatusDots.ForNonHuman(connection.Objects.IsDrawn(light.ObjectId),
-                    ActorStatusDots.ReportFor(connection.Objects.Unsupported, light.ObjectId), null);
+                    ActorStatusDots.ReportFor(connection.Objects.Unsupported, light.ObjectId), LocalVisibilityReason(target));
                 ActorStatusDots.Draw(dot, ImGui.GetTextLineHeight());
                 Heading($"Light · {selectedName} · {SceneOwnership.ForShared(light.CreatorId, self)}");
                 ActorStatusDots.DrawReason(dot);
@@ -263,6 +265,10 @@ internal sealed class ObjectControlsWindow : Window
                 break;
         }
     }
+
+    private string? LocalVisibilityReason(RscObjectId id) =>
+        connection.Runtime.Visibility?.RetirementUncertain(id) == true ? "Local cleanup unconfirmed. Reveal blocked for this session."
+        : connection.Runtime.IsHidden(id) ? "Hidden locally. Shared edits still apply." : null;
 
     /// <summary>
     /// The Download bar while a reliable total exists
@@ -380,7 +386,14 @@ internal sealed class ObjectControlsWindow : Window
         viewport = ScreenRect.Of(camera.ViewportPosition, camera.ViewportSize);
         if (TargetWorld(target) is not { } world || !GizmoCameraMath.TryProject(camera, world, out var screen))
             return projected = (null, true, viewport, null);
-        var radius = placement.Last is null ? GizmoScreenExtent.Radius(camera, world, GizmoScreenExtent.AnyOperation) : null;
+        var yaw = connection.ShowGizmo.LocalAxes ? selectedState switch
+        {
+            HumanActorState human => human.Yaw,
+            ActorState actor => actor.Yaw,
+            FurnitureState item => FurnitureTransforms.Yaw(FurnitureLocalObjectHost.ToQuaternion(item.Rotation)),
+            _ => 0f,
+        } : 0f;
+        var radius = placement.Last is null ? GizmoScreenExtent.Radius(camera, world, GizmoScreenExtent.AnyOperation, yaw) : null;
         return projected = (screen, true, viewport, radius);
     }
 

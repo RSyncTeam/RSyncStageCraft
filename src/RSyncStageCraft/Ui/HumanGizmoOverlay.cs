@@ -21,6 +21,11 @@ internal sealed unsafe class HumanGizmoOverlay
     private readonly Func<bool> claimedPress;
     private readonly IGizmoNative native;
     private bool dragging;
+    private AxisLocks locks;
+    private bool localAxes;
+    private Vector3 dragStart;
+    private EditContext? dragContext;
+    private Matrix4x4? rawDrag;
 
     /// <param name="windowOpen">Whether the gizmo is shown (Object controls open on the selection).</param>
     /// <param name="claimedPress">Whether this frame's left press is claimed by RSC's windows (the plugin's pre-pass).</param>
@@ -45,7 +50,9 @@ internal sealed unsafe class HumanGizmoOverlay
             return;
         }
         var human = connection.Runtime.HumanActors.Read().Humans.FirstOrDefault(candidate => candidate.ObjectId == selected);
-        if (human is null || !HumanActorsHere.IsEditableBy(human, connection.Service.SelfUserId) ||
+        var context = EditControls.CurrentContext(connection, human);
+        if (human is null || context is null || !HumanActorsHere.IsEditableBy(human, connection.Service.SelfUserId) ||
+            (dragging && dragContext != context) ||
             run.HostStatus.Find(selected)?.Kind != HumanHostStatusKind.Visible)
         {
             Stop(gizmo, "The human is no longer shown here; the move was discarded.");
@@ -64,7 +71,9 @@ internal sealed unsafe class HumanGizmoOverlay
         var position = (view.Phase == HumanGizmoPhase.Dragging ? view.HandlePosition : null) ??
             new Vector3(human.Position.X, human.Position.Y, human.Position.Z);
         var yaw = (view.Phase == HumanGizmoPhase.Dragging ? view.HandleYaw : null) ?? human.Yaw;
-        var matrix = GizmoCameraMath.Compose(position, Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw));
+        var local = dragging ? localAxes : connection.ShowGizmo.LocalAxes;
+        var matrix = dragging && rawDrag is { } raw
+            ? raw : GizmoCameraMath.Compose(position, Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw));
 
         using (ImRaii.PushStyle(ImGuiStyleVar.WindowPadding, Vector2.Zero))
         {
@@ -81,7 +90,7 @@ internal sealed unsafe class HumanGizmoOverlay
                 // A human turns around the vertical axis only (yaw).
                 var operation = GizmoModes.Operation(view.Mode, canRotate: true);
                 // The same calls as before, in the same order, through the seam.
-                var pass = GizmoPass.Run(native, gizmoId, (nint)ImGui.GetBackgroundDrawList().Handle, camera, (int)operation, ref matrix);
+                var pass = GizmoPass.Run(native, gizmoId, (nint)ImGui.GetBackgroundDrawList().Handle, camera, (int)operation, ref matrix, local: local);
                 var changed = pass.Changed;
                 var inUse = pass.InUse;
                 if (pass.UsedOrHovered)
@@ -89,10 +98,18 @@ internal sealed unsafe class HumanGizmoOverlay
                 if ((changed || inUse) && !dragging && view.Phase == HumanGizmoPhase.Idle)
                 {
                     dragging = true;
+                    localAxes = local;
+                    dragContext = context;
+                    dragStart = position;
+                    locks = connection.ShowGizmo.Locks;
+                    rawDrag = null;
                     gizmo.BeginDrag(human);
                 }
                 if (changed && dragging && GizmoCameraMath.TryDecompose(matrix, out var newPosition, out var newRotation))
-                    gizmo.Drag(newPosition, newRotation);
+                {
+                    rawDrag = matrix;
+                    gizmo.Drag(locks.Apply(dragStart, newPosition), newRotation);
+                }
                 if (dragging && !inUse)
                 {
                     dragging = false;

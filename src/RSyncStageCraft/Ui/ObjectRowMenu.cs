@@ -1,5 +1,6 @@
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
 using Dalamud.Interface.Utility.Raii;
 using RSyncStageCraft.Adapters;
 using RSyncStageCraft.Core.Actors.Humans;
@@ -79,12 +80,68 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
     private readonly ActorDeleteConfirmation deletion = new();
     private RowTarget? target;
     private bool opening;
+    private bool nearest;
     private bool seen;
     private int lastFrame = -2;
     private MainTab tab;
+    private RscObjectId? committing;
+
+    internal void DrawOrder()
+    {
+        ImGui.Checkbox("Nearest first", ref nearest);
+        HumanLookControls.ItemTooltip("Sort within each category by distance from you. Applies to all placed lists.");
+    }
+
+    internal IReadOnlyList<T> Order<T>(DistanceOrder<T> order, IReadOnlyList<T> items, PlayerPose? player) =>
+        order.Apply(items, nearest ? player?.Position : null, Environment.TickCount64,
+            target != null || ImGui.IsMouseReleased(ImGuiMouseButton.Left) || ImGui.IsMouseDown(ImGuiMouseButton.Left) ||
+            ImGui.IsMouseDown(ImGuiMouseButton.Right));
+
+    internal void DrawVisibilitySummary()
+    {
+        if (connection.Runtime.Visibility is not { } visibility) return;
+        var (hidden, uncertain) = visibility.VisibilityCounts;
+        if (hidden == 0) return;
+        ImGui.TextDisabled($"Hidden locally · {hidden}");
+        ImGui.SameLine();
+        using (ImRaii.Disabled(hidden == uncertain))
+            if (ImGui.SmallButton("Show all"))
+                visibility.RevealAll();
+        HumanLookControls.ItemTooltip("Reveal hidden furnishings and lights across all locations, including filtered rows.");
+        if (uncertain != 0)
+            ImGui.TextWrapped($"Local cleanup unconfirmed for {uncertain}. Reveal blocked for this session.");
+    }
+
+    internal void DrawEye(AuthoritativeObjectState state, float size)
+    {
+        if (state is not (FurnitureState or LightState) || connection.Runtime.Visibility is not { } visibility)
+            return;
+        var id = state.ObjectId;
+        var hidden = visibility.IsHidden(id);
+        var blocked = visibility.RetirementUncertain(id);
+        var saving = committing == id;
+        var icon = hidden ? FontAwesomeIcon.EyeSlash : FontAwesomeIcon.Eye;
+        using (ImRaii.Disabled(blocked || saving))
+        using (ImRaii.PushFont(UiBuilder.IconFont))
+        {
+            if (ImGui.Button(icon.ToIconString() + "###local-eye", new Vector2(size, size)) &&
+                !Saving(id) &&
+                visibility.ToggleLocalVisibility(state) && !hidden)
+            {
+                if (selection.Selected == id) furniture.DiscardEdits();
+                if (connection.Gizmo.View.Busy == id)
+                    connection.Gizmo.Cancel("Hidden locally. Unfinished move discarded.");
+            }
+        }
+        HumanLookControls.ItemTooltip(blocked ? "Local cleanup unconfirmed. Reveal blocked for this session."
+            : saving ? "Wait for the current edit to finish."
+            : hidden ? "Show on this client." : "Hide on this client until revealed or disconnected. Other players still see it.");
+        ImGui.SameLine();
+    }
 
     internal void Begin(MainTab active)
     {
+        committing = SavingTarget();
         var frame = ImGui.GetFrameCount();
         if (lastFrame != frame - 1 || tab != active || !ImGui.IsPopupOpen(Popup))
             Clear();
@@ -92,6 +149,15 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
         tab = active;
         seen = false;
     }
+
+    private RscObjectId? SavingTarget() =>
+        connection.Gizmo.View is { Phase: FurnitureGizmoPhase.Committing } current ? current.Busy : null;
+
+    private bool Saving(RscObjectId id) => SavingTarget() == id;
+
+    private bool NeedsReveal(RowTarget row, RowAction action) =>
+        row.State is FurnitureState && action is (RowAction.Move or RowAction.Undo or RowAction.Redo)
+        && connection.Runtime.IsHidden(row.State.ObjectId);
 
     internal void Clear()
     {
@@ -186,6 +252,7 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
         bool Item(RowAction action, string label, string hint)
         {
             var blocked = RowTarget.Block(action, reason, player is not null, offer);
+            if (NeedsReveal(row, action)) blocked ??= "Show this furnishing locally before moving it.";
             if (action == RowAction.Duplicate) blocked ??= furniture.DuplicateBlock(row.State);
             using var disabled = ImRaii.Disabled(blocked is not null);
             var pressed = ImGui.Selectable(label, false, ImGuiSelectableFlags.DontClosePopups);
@@ -221,7 +288,7 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
         // Never queue a command for a later frame or use the previously selected object's identity.
         Close();
         var player = pose();
-        if (!Current(row) || !RowTarget.Allows(action, confirmed, Refusal(row), player is not null,
+        if (!Current(row) || NeedsReveal(row, action) || !RowTarget.Allows(action, confirmed, Refusal(row), player is not null,
                 connection.History.Offer(row.State)))
             return;
         if (action == RowAction.Duplicate && furniture.DuplicateBlock(row.State) != null) return;

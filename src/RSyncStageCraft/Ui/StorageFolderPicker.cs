@@ -30,7 +30,7 @@ internal enum StoragePickerActionKind
     Up,
     Drives,
     Refresh,
-    Go, Create, File,
+    Go, Create, File, Replace, Copy, Back, PickFile,
     /// <summary>"Use this folder": the selected folder, or else the shown one.</summary>
     Choose,
     /// <summary>"Cancel" or the window's close button.</summary>
@@ -83,6 +83,13 @@ internal sealed partial class StorageFolderPicker : IDisposable
     internal static StorageFolderPicker ForThisPc() => new(new StorageFolderSource(), StorageFolderPickerView.Draw);
 
     internal bool IsOpen => open;
+    internal bool Library { get; private set; }
+    internal void BrowseFolders()
+    {
+        Library = false;
+        Filter = "";
+        FilterChanged();
+    }
 
     /// <summary>The generation of the last open (0 before any).</summary>
     internal int Generation => generation;
@@ -112,6 +119,12 @@ internal sealed partial class StorageFolderPicker : IDisposable
     {
         Selected = null;
         FileName = name;
+        ResetReview();
+        if (!Saving && Current != null && Leaf(name) && source is StorageFolderSource)
+        {
+            var path = Path.Combine(Current, name);
+            if (Files.Contains(path, StringComparer.OrdinalIgnoreCase)) Inspect(path, false);
+        }
     }
 
     internal StoragePickerAction ActivateFolder(string path, bool doubleClick) =>
@@ -131,6 +144,7 @@ internal sealed partial class StorageFolderPicker : IDisposable
         Error = null;
         if (disposed)
             return 0;
+        DirectSave = false;
         LayoutMode = false;
         open = true;
         starting = true;
@@ -166,8 +180,19 @@ internal sealed partial class StorageFolderPicker : IDisposable
         if (starting)
         {
             starting = false;
-            Start(startDraft);
+            if (LayoutMode && DirectSave)
+            {
+                StartDirectSave();
+                if (!open || Collision == null) return;
+            }
+            else Start(startDraft);
+            if (LayoutMode && !DirectSave)
+            {
+                Library = !StartInFolders && !Saving && Current != null && Current == initialSceneFolder;
+                AddLayoutShortcuts(Current == initialSceneFolder ? Current : null);
+            }
         }
+        if (LayoutMode) PollLayout();
         StoragePickerAction action;
         try
         {
@@ -269,6 +294,20 @@ internal sealed partial class StorageFolderPicker : IDisposable
         }
         switch (action.Kind)
         {
+            case StoragePickerActionKind.PickFile when action.Path is { } leaf:
+                SelectFile(leaf);
+                break;
+            case StoragePickerActionKind.Back:
+                if (DirectSave) Close();
+                else ResetReview();
+                break;
+            case StoragePickerActionKind.Copy when Collision != null && CopyName is { } name:
+                SelectFile(name);
+                ChooseFile();
+                break;
+            case StoragePickerActionKind.Replace when Collision is { } path && CanReplace:
+                CompleteChoice(path, reviewed);
+                break;
             case StoragePickerActionKind.Go:
                 if (StorageDestination.Normalize(action.Path, out var why) is { } address) Navigate(address);
                 else ListError = why;
@@ -284,6 +323,7 @@ internal sealed partial class StorageFolderPicker : IDisposable
                 Navigate(path);
                 break;
             case StoragePickerActionKind.Select when action.Path is { } path:
+                ResetReview();
                 Selected = !LayoutMode && string.Equals(Selected, path, StringComparison.OrdinalIgnoreCase) ? null : path;
                 break;
             case StoragePickerActionKind.Up:
@@ -333,6 +373,7 @@ internal sealed partial class StorageFolderPicker : IDisposable
             }
             ChangePath(path);
             Files = files;
+            ReadDates(files);
             Current = path;
             entries = listed;
             Truncated = truncated;
@@ -370,11 +411,14 @@ internal sealed partial class StorageFolderPicker : IDisposable
 
     private void EndOpen()
     {
+        Library = false;
         open = false;
         starting = false;
         startDraft = null;
         ChangePath(null);
         Shortcuts = [];
+        Replacement = null;
+        WriteGuard = null;
         ChosenFile = null;
         Current = null;
         entries = [];
@@ -450,9 +494,38 @@ internal sealed partial class StorageFolderSource : IStorageFolderSource
 /// </summary>
 internal static class StorageFolderPickerView
 {
+    private const string Conflict = "File already exists###rsc-layout-conflict";
+
+    private static bool conflictShown;
+
+    // ImGui keeps modal state independently of the picker, even after a scene change.
+    internal static void DismissConflict()
+    {
+        if (!conflictShown) return;
+        conflictShown = false;
+        if (!ImGui.IsPopupOpen(Conflict)) return;
+        using var popup = ImRaii.PopupModal(Conflict, ImGuiWindowFlags.NoResize);
+        if (popup.Success) ImGui.CloseCurrentPopup();
+    }
+
     internal static StoragePickerAction Draw(StorageFolderPicker picker)
     {
         var action = default(StoragePickerAction);
+        if (picker.Collision != null)
+        {
+            if (!ImGui.IsPopupOpen(Conflict))
+            {
+                if (ImGui.IsPopupOpen("", ImGuiPopupFlags.AnyPopup)) return default;
+                ImGui.OpenPopup(Conflict);
+            }
+            conflictShown = true;
+            ImGui.SetNextWindowSize(new Vector2(UiText.Scaled(430), 0), ImGuiCond.Always);
+            using var modal = ImRaii.PopupModal(Conflict, ImGuiWindowFlags.NoResize);
+            if (!modal.Success) return new(StoragePickerActionKind.Back);
+            action = Content(picker);
+            if (action.Kind != StoragePickerActionKind.None) ImGui.CloseCurrentPopup();
+            return action;
+        }
         var keepOpen = true;
         ImGui.SetNextWindowSize(new Vector2(760, 460) * ImGuiHelpers.GlobalScale, ImGuiCond.FirstUseEver);
         var visible = ImGui.Begin(picker.WindowTitle, ref keepOpen, ImGuiWindowFlags.NoCollapse);
@@ -468,54 +541,142 @@ internal static class StorageFolderPickerView
         return keepOpen ? action : new(StoragePickerActionKind.Cancel);
     }
 
+    internal static void SortHeader(StorageFolderPicker picker)
+    {
+        var order = picker.Sort;
+        var arrow = order.Descending ? "  ↓" : "  ↑";
+        var width = ImGui.GetContentRegionAvail().X;
+        if (ImGui.Button(order.ByDate ? "Name" : "Name" + arrow, new Vector2(width * .45f, 0)))
+            Change(false);
+        ImGui.SameLine();
+        if (ImGui.Button(order.ByDate ? "Date modified" + arrow : "Date modified", new Vector2(-1, 0)))
+            Change(true);
+
+        void Change(bool date)
+        {
+            picker.Sort = order.Toggle(date);
+            picker.SortChanged?.Invoke(picker.Sort);
+        }
+    }
+
+    internal static bool LayoutRow(string label, string? date, bool selected, float height, bool doubleClick)
+    {
+        var origin = ImGui.GetCursorScreenPos();
+        var width = ImGui.GetContentRegionAvail().X;
+        var clicked = ImGui.Selectable("##file-row", selected,
+            doubleClick ? ImGuiSelectableFlags.AllowDoubleClick : ImGuiSelectableFlags.None, new Vector2(0, height));
+        var draw = ImGui.GetWindowDrawList();
+        var y = (height - ImGui.GetTextLineHeight()) * .5f;
+        var split = width * .46f;
+        draw.PushClipRect(origin, origin + new Vector2(split - 3, height), true);
+        draw.AddText(origin + new Vector2(0, y), ImGui.GetColorU32(ImGuiCol.Text), label);
+        draw.PopClipRect();
+        if (date != null)
+            draw.AddText(origin + new Vector2(split, y), ImGui.GetColorU32(ImGuiCol.TextDisabled), date);
+        return clicked;
+    }
+
     private static StoragePickerAction Content(StorageFolderPicker picker)
     {
         var action = default(StoragePickerAction);
         using var id = ImRaii.PushId("rsc-storage-folder");
-        if (ImGui.Button("Drives")) action = new(StoragePickerActionKind.Drives);
-        if (picker.Current is { } path)
+        if (picker.Collision is { } existing)
         {
-            foreach (var part in StorageFolderPicker.Breadcrumbs(path))
+            ImGui.TextUnformatted("Choose how to save this layout.");
+            ImGui.TextWrapped(Path.GetFileName(existing));
+            ImGui.TextWrapped(Path.GetDirectoryName(existing)!);
+            if (picker.Checking) ImGui.TextDisabled("Checking layout…");
+            if (picker.Details != null) ImGui.TextWrapped(picker.Details);
+            if (ImGui.Button("Cancel")) return new(StoragePickerActionKind.Back);
+            if (picker.CopyName is { } copy)
             {
                 ImGui.SameLine();
-                using var crumb = ImRaii.PushId(part);
-                var name = Path.GetFileName(part);
-                if (ImGui.SmallButton(name.Length == 0 ? part : name))
-                    action = new(StoragePickerActionKind.Enter, part);
+                if (ImGui.Button("Save a copy")) return new(StoragePickerActionKind.Copy);
+                ImGui.TextWrapped($"Copy name: {copy}");
             }
+            if (picker.CanReplace)
+            {
+                ImGui.Separator();
+                ImGui.TextWrapped("Replace this layout with the reviewed selection? This overwrites the current file.");
+                if (ImGui.Button("Replace this layout")) return new(StoragePickerActionKind.Replace);
+            }
+            return default;
         }
-        if (ImGui.Button("Up")) action = new(StoragePickerActionKind.Up);
-        ImGui.SameLine();
-        if (ImGui.Button("Refresh")) action = new(StoragePickerActionKind.Refresh);
-        ImGui.SameLine();
-        using (ImRaii.Disabled(!picker.CanCreate))
-            if (ImGui.Button("New folder")) picker.Creating = !picker.Creating;
-        ImGui.SameLine();
-        ImGui.SetNextItemWidth(-1);
-        if (ImGui.InputTextWithHint("##filter", "Search folders and files", ref picker.Filter, 128))
-            picker.FilterChanged();
-        if (picker.Creating)
+        if (picker.Library)
         {
-            var create = ImGui.InputTextWithHint("##new", "Folder name", ref picker.NewFolder, 128,
-                ImGuiInputTextFlags.EnterReturnsTrue);
+            ImGui.TextUnformatted("Saved layouts");
+            ImGui.SameLine();
+            if (ImGui.Button("Browse…")) picker.BrowseFolders();
+            ImGui.SameLine();
+            if (ImGui.Button("Refresh")) action = new(StoragePickerActionKind.Refresh);
+            ImGui.SetNextItemWidth(-1);
+            if (ImGui.InputTextWithHint("##filter", "Search layouts", ref picker.Filter, 128)) picker.FilterChanged();
+        }
+        else
+        {
+            if (picker.LayoutMode && ImGui.Button(picker.EditingPath ? "Back" : "Path"))
+            {
+                picker.EditingPath = !picker.EditingPath;
+                picker.Address = picker.Current ?? "";
+            }
+            if (picker.LayoutMode) ImGui.SameLine();
+            if (picker.LayoutMode && picker.EditingPath)
+            {
+                AddressInput();
+            }
+            else
+            {
+                if (ImGui.Button("Drives")) action = new(StoragePickerActionKind.Drives);
+                if (picker.Current is { } path)
+                {
+                    foreach (var part in StorageFolderPicker.Breadcrumbs(path))
+                    {
+                        ImGui.SameLine();
+                        using var crumb = ImRaii.PushId(part);
+                        var name = Path.GetFileName(part);
+                        if (ImGui.SmallButton(name.Length == 0 ? part : name))
+                            action = new(StoragePickerActionKind.Enter, part);
+                    }
+                }
+            }
+            if (ImGui.Button("Up")) action = new(StoragePickerActionKind.Up);
+            ImGui.SameLine();
+            if (ImGui.Button("Refresh")) action = new(StoragePickerActionKind.Refresh);
             ImGui.SameLine();
             using (ImRaii.Disabled(!picker.CanCreate))
-                if ((ImGui.Button("Create") || create) && picker.CanCreate) action = new(StoragePickerActionKind.Create);
+                if (ImGui.Button("New folder")) picker.Creating = !picker.Creating;
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(-1);
+            if (ImGui.InputTextWithHint("##filter", "Search folders and files", ref picker.Filter, 128))
+                picker.FilterChanged();
+            if (picker.Creating)
+            {
+                var create = ImGui.InputTextWithHint("##new", "Folder name", ref picker.NewFolder, 128,
+                    ImGuiInputTextFlags.EnterReturnsTrue);
+                ImGui.SameLine();
+                using (ImRaii.Disabled(!picker.CanCreate))
+                    if ((ImGui.Button("Create") || create) && picker.CanCreate) action = new(StoragePickerActionKind.Create);
+            }
         }
         if (picker.ListError is { } failed)
             ImGui.TextColored(new Vector4(.95f, .65f, .35f, 1f), failed);
         if (picker.Truncated)
             ImGui.TextDisabled("Listing limited to the first 1,000 entries of each type.");
+        if (picker.LayoutMode) SortHeader(picker);
         var footer = ImGui.GetFrameHeightWithSpacing() * (picker.LayoutMode ? 3.5f : 2.5f);
         var height = Math.Max(UiText.Scaled(60), ImGui.GetContentRegionAvail().Y - footer);
-        using (var side = ImRaii.Child("##places", new Vector2(UiText.Scaled(138), height), true))
-            if (side.Success)
-                foreach (var (label, target) in picker.Shortcuts)
-                    if (ImGui.Selectable(label, picker.Current == target)) action = new(StoragePickerActionKind.Enter, target);
-        ImGui.SameLine();
+        if (!picker.Library)
+        {
+            using (var side = ImRaii.Child("##places", new Vector2(UiText.Scaled(138), height), true))
+                if (side.Success)
+                    foreach (var (label, target) in picker.Shortcuts)
+                        if (ImGui.Selectable(label, picker.Current == target)) action = new(StoragePickerActionKind.Enter, target);
+            ImGui.SameLine();
+        }
         using (var list = ImRaii.Child("##folders", new Vector2(-1, height), true))
         {
-            if (list.Success)
+            if (list.Success && picker.WaitingForDates) ImGui.TextDisabled("Reading dates…");
+            else if (list.Success)
             {
                 var visible = picker.Visible;
                 if (visible.Count == 0)
@@ -524,32 +685,39 @@ internal static class StorageFolderPickerView
                 {
                     var (entry, file) = visible[index];
                     var name = picker.Current is null ? entry : Path.GetFileName(entry);
-                    var selected = file ? picker.Selected == null && picker.FileName == name : picker.Selected == entry;
+                    var leaf = Path.GetFileName(entry);
+                    var selected = file ? picker.Selected == null && picker.FileName == leaf : picker.Selected == entry;
                     using var row = ImRaii.PushId(index);
-                    if (ImGui.Selectable((file ? "    " : ">  ") + name, selected, ImGuiSelectableFlags.AllowDoubleClick))
+                    var clicked = file
+                        ? LayoutRow(name, picker.DateOf(entry), selected, ImGui.GetTextLineHeight(), true)
+                        : ImGui.Selectable(">  " + name.Replace("##", "# #"), selected, ImGuiSelectableFlags.AllowDoubleClick);
+                    if (file && ImGui.IsItemHovered()) ImGui.SetTooltip(name);
+                    if (clicked)
                     {
                         if (file)
                         {
-                            var activate = !picker.Saving && picker.Selected == null && picker.FileName == name &&
+                            var activate = !picker.Saving && picker.Selected == null && picker.FileName == leaf &&
                                 ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left);
-                            picker.SelectFile(name);
-                            if (activate)
-                                action = new(StoragePickerActionKind.File);
+                            action = activate ? new(StoragePickerActionKind.File) : new(StoragePickerActionKind.PickFile, leaf);
                         }
                         else action = picker.ActivateFolder(entry, ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left));
                     }
                 });
             }
         }
-        ImGui.SetNextItemWidth(-UiText.Scaled(50));
-        var enter = ImGui.InputTextWithHint("##address", "Local folder path", ref picker.Address, 1024,
-            ImGuiInputTextFlags.EnterReturnsTrue);
-        ImGui.SameLine();
-        if (ImGui.Button("Go") || enter) action = new(StoragePickerActionKind.Go, picker.Address);
-        if (picker.LayoutMode && ImGui.InputTextWithHint("##file", "Layout.json", ref picker.FileName, 256))
-            picker.SelectFile(picker.FileName);
+        if (!picker.LayoutMode) AddressInput();
+        else if (!picker.Library)
+        {
+            ImGui.TextUnformatted("File name");
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(-1);
+            if (ImGui.InputTextWithHint("##file", "Layout.json", ref picker.FileName, 256))
+                action = new(StoragePickerActionKind.PickFile, picker.FileName);
+        }
+        if (picker.Checking) ImGui.TextDisabled("Checking layout…");
+        else if (picker.Details != null) ImGui.TextUnformatted(picker.Details);
         var labelText = !picker.LayoutMode ? "Use this folder" : picker.Selected != null ? "Open folder" :
-            picker.Saving ? "Save new file" : "Open layout";
+            picker.Saving ? "Save as…" : "Open layout";
         using (ImRaii.Disabled(picker.Target is null || picker.AddressPending))
             if (ImGui.Button(labelText))
                 action = new(picker.LayoutMode ? StoragePickerActionKind.File : StoragePickerActionKind.Choose);
@@ -560,8 +728,21 @@ internal static class StorageFolderPickerView
         }
         ImGui.SameLine();
         if (ImGui.Button("Cancel")) action = new(StoragePickerActionKind.Cancel);
-        ImGui.SameLine();
-        ImGui.TextUnformatted(picker.Selected ?? picker.Current ?? "Choose a drive");
+
+        if (!picker.LayoutMode)
+        {
+            ImGui.SameLine();
+            ImGui.TextUnformatted(picker.Selected ?? picker.Current ?? "Choose a drive");
+        }
         return action;
+
+        void AddressInput()
+        {
+            ImGui.SetNextItemWidth(-UiText.Scaled(50));
+            var enter = ImGui.InputTextWithHint("##address", "Local folder path", ref picker.Address, 1024,
+                ImGuiInputTextFlags.EnterReturnsTrue);
+            ImGui.SameLine();
+            if (ImGui.Button("Go") || enter) action = new(StoragePickerActionKind.Go, picker.Address);
+        }
     }
 }

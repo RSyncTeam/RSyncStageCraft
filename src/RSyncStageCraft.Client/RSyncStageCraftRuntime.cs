@@ -262,6 +262,9 @@ public sealed class RSyncStageCraftRuntime
     internal Protocol.AuthoritativeObjectState? DesiredLocalObject(Protocol.RscObjectId id) =>
         Receiver.GetDesiredLocalObject(id);
 
+    internal bool IsHidden(Protocol.RscObjectId id) => Receiver.LocalObjectStore?.IsHidden(id) == true;
+    internal DesiredLocalObjectStore? Visibility => Receiver.LocalObjectStore;
+
     public Task<ReceiverActorPumpResult> PumpReceiverAsync(
         ReceiverSessionKey session,
         DateTimeOffset now,

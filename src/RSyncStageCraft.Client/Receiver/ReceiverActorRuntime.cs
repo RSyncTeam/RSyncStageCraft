@@ -99,7 +99,7 @@ public sealed class ReceiverActorRuntime : IReceiverActorSessionRuntime
     internal volatile bool DrainingForAdmission;
 
     // Only used for serial releases inside the real dispatcher callback.
-    private sealed class OnGameThread : IGameThreadDispatcher
+    internal sealed class OnGameThread : IGameThreadDispatcher
     {
         public Task<T> InvokeAsync<T>(Func<T> operation, CancellationToken cancellationToken)
         {
@@ -623,6 +623,11 @@ public sealed class ReceiverActorRuntime : IReceiverActorSessionRuntime
                 now,
                 limits.MaximumRetryPromotionsPerPump) ?? 0;
             AdmitDeferred(session, limits.MaximumSnapshotAdmissionsPerPump);
+            // Show all may span the entire scene. Leave the mailbox available
+            // for incoming edits and use only the workers free this pass.
+            if (!DrainingForAdmission && LocalObjectCoordinator is { } coordinator)
+                LocalObjectStore?.AdmitVisibilityChanges(session,
+                    limits.MaximumConcurrentWorkers - coordinator.TrackedCount, coordinator);
             // Amortize framework hops without raising concurrency. No spawns or loads.
             if (DrainingForAdmission && localObjectWorker is not null && LocalObjectCoordinator!.QueuedCount > 0)
             {

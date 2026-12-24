@@ -28,6 +28,7 @@ public sealed class AssemblyBoundaryTests
         "InteropGenerator.Runtime",
         "Lumina",
         "Lumina.Excel",
+        "Microsoft.Win32.Registry",
         "Penumbra.Api",
         "RSyncStageCraft.Client",
         "RSyncStageCraft.Protocol",
@@ -63,6 +64,13 @@ public sealed class AssemblyBoundaryTests
             $"unexpected assembly reference {name}"));
         Assert.Contains("RSyncStageCraft.Client", Plugin.References);
         Assert.Contains("RSyncStageCraft.Protocol", Plugin.References);
+    }
+
+    [Fact]
+    public void WindowsDownloadsLookupIsConfinedToTheFolderSource()
+    {
+        var users = TypesUsingAssembly(Plugin.Path, "Microsoft.Win32.Registry");
+        Assert.Equal("RSyncStageCraft.Ui.StorageFolderSource", Assert.Single(users).Name);
     }
 
     [Fact]

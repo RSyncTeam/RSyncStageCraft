@@ -51,6 +51,7 @@ internal sealed class PluginUi : IDisposable
         ICommandManager commands,
         Func<ClientPlace?> location,
         Func<PlayerPose?> pose,
+        Func<uint, string?> layoutZone,
         Action<string>? log = null)
     {
         ArgumentNullException.ThrowIfNull(pluginInterface);
@@ -84,7 +85,7 @@ internal sealed class PluginUi : IDisposable
             bool Overlaps(string? root) => root != null && Core.Storage.StorageDestination.Overlaps(path, root);
         }
         folderPicker.ProtectedPath = ProtectedPath;
-        sceneTools = new(connection, location, pose, selection, ProtectedPath);
+        sceneTools = new(connection, location, pose, selection, ProtectedPath, layoutZone);
         // Object controls draws the furniture and actor tabs' editors; the tabs and Scene here draw their lists.
         furnitureWindow = new FurnitureWindow(connection, new FurnitureIcons(textures), location, pose, selection);
         actorWindow = new ActorWindow(connection, location, pose, selection, navigation);
@@ -180,7 +181,17 @@ internal sealed class PluginUi : IDisposable
         // The furniture and light Confirm delete, by the same rule.
         furnitureWindow.ObserveSelection();
         // 4. Object controls' rectangle for this frame, then the input claim the overlays apply.
-        objectControls.Prepare();
+        sceneTools.BeforeWindows();
+        var previewing = sceneTools.Previewing;
+        if (!objectControls.Suppressed && sceneTools.LayoutsOpen)
+        {
+            furnitureWindow.DiscardEdits();
+            actorWindow.DiscardEdits();
+            gizmoOverlay.CancelForLayouts();
+        }
+        objectControls.Suppressed = sceneTools.LayoutsOpen;
+        mainWindow.ApplyPreview(previewing);
+        if (!objectControls.Suppressed) objectControls.Prepare();
         pressClaimed = ClaimPress();
         // 5. The overlays.
         try
@@ -242,7 +253,7 @@ internal sealed class PluginUi : IDisposable
         if (!ImGuiWindowState.Pressed())
             return false;
         // While the folder picker is open, every press is RSC's (the picker is not a tracked window).
-        if (StorageFolderPicker.ClaimsPress(folderPicker.IsOpen || sceneTools.DialogOpen, pressed: true))
+        if (StorageFolderPicker.ClaimsPress(folderPicker.IsOpen || sceneTools.LayoutsOpen, pressed: true))
             return true;
         var handles = windowTracker.LastHandles;
         // A window opened through Dalamud's menu can appear a frame after IsOpen is set, so the first frames of an
@@ -333,7 +344,6 @@ internal sealed class PluginUi : IDisposable
         private SettingsSection settingsSection;
         private bool editConnection;
         private bool forgetKey;
-        private bool scrubHovered;
 
         internal PluginMainWindow(
             PluginStatusModel status,
@@ -375,6 +385,16 @@ internal sealed class PluginUi : IDisposable
 
         internal void Refresh() => status.Refresh();
 
+        private readonly PreviewCollapse previewCollapse = new();
+
+        internal void ApplyPreview(bool active)
+        {
+            CollapsedCondition = ImGuiCond.Always;
+            Collapsed = previewCollapse.Update(active, IsOpen, ImGui.GetFrameCount());
+            if (Collapsed == true) Flags |= ImGuiWindowFlags.NoSavedSettings;
+            else Flags &= ~ImGuiWindowFlags.NoSavedSettings;
+        }
+
         public override void OnOpen()
         {
             base.OnOpen();
@@ -402,6 +422,7 @@ internal sealed class PluginUi : IDisposable
         public override void Draw()
         {
             // This window's rectangle and handle, for the next frame's input claim.
+            previewCollapse.Expanded(ImGui.GetFrameCount());
             tracker.Record(RscWindowTracker.Main, ImGuiWindowState.CurrentWindow(), ImGui.GetWindowPos(), ImGui.GetWindowSize());
             appearances.ProcessCompletions();
             var current = connection.Service.Status;
@@ -421,41 +442,30 @@ internal sealed class PluginUi : IDisposable
             }
             ImGui.Spacing();
 
-            // The mouse wheel steps a hovered scrub field; the tab content must
-            // not scroll with it at the same time (applies from the next frame).
-            var contentFlags = scrubHovered ? ImGuiWindowFlags.NoScrollWithMouse : ImGuiWindowFlags.None;
-            ScrubControls.BeginFrame();
-            try
+            using var bar = ImRaii.TabBar("##rsc-main-tabs");
+            if (!bar.Success)
+                return;
+            foreach (var (label, tab) in PluginNavigation.Tabs)
             {
-                using var bar = ImRaii.TabBar("##rsc-main-tabs");
-                if (!bar.Success)
-                    return;
-                foreach (var (label, tab) in PluginNavigation.Tabs)
+                var flags = navigation.Requested == tab ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
+                using var item = ImRaii.TabItem(label, flags);
+                if (!item.Success)
+                    continue;
+                if (navigation.ObserveActive(tab))
                 {
-                    var flags = navigation.Requested == tab ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
-                    using var item = ImRaii.TabItem(label, flags);
-                    if (!item.Success)
-                        continue;
-                    if (navigation.ObserveActive(tab))
-                    {
-                        if (tab == MainTab.Appearances)
-                            appearances.Entered();
-                        else
-                            appearances.Disarm();
-                        forgetKey = false;
-                    }
-                    using var content = ImRaii.Child("##rsc-tab-content", new Vector2(-1, -1), false, contentFlags);
-                    if (content.Success)
-                    {
-                        menu.Begin(tab);
-                        DrawTab(tab);
-                        menu.Draw();
-                    }
+                    if (tab == MainTab.Appearances)
+                        appearances.Entered();
+                    else
+                        appearances.Disarm();
+                    forgetKey = false;
                 }
-            }
-            finally
-            {
-                scrubHovered = ScrubControls.AnyHovered;
+                using var content = ImRaii.Child("##rsc-tab-content", new Vector2(-1, -1), false, ImGuiWindowFlags.None);
+                if (content.Success)
+                {
+                    menu.Begin(tab);
+                    DrawTab(tab);
+                    menu.Draw();
+                }
             }
         }
 

@@ -2,8 +2,55 @@ using RSyncStageCraft.Core.Storage;
 
 namespace RSyncStageCraft.Ui;
 
+internal readonly record struct LayoutOrder(bool ByDate, bool Descending)
+{
+    internal LayoutOrder Toggle(bool date) => new(date, date == ByDate ? !Descending : date);
+
+    internal IEnumerable<string> Apply(IEnumerable<string> files, IReadOnlyDictionary<string, DateTime>? dates)
+    {
+        var names = StringComparer.OrdinalIgnoreCase;
+        if (!ByDate) return Descending ? files.OrderDescending(names) : files.Order(names);
+        // Unknown dates stay last in either direction. Resolve ties consistently by name.
+        var known = files.OrderBy(path => dates?.ContainsKey(path) != true);
+        DateTime Stamp(string path) => dates?.GetValueOrDefault(path) ?? default;
+        return (Descending ? known.ThenByDescending(Stamp) : known.ThenBy(Stamp)).ThenBy(path => path, names);
+    }
+}
+
 internal sealed partial class StorageFolderPicker
 {
+    internal bool EditingPath, StartInFolders;
+    internal bool DirectSave { get; private set; }
+
+    internal void SaveInScene(string name, Func<string?> folder)
+    {
+        OpenLayout(true, folder);
+        DirectSave = true;
+        FileName = name;
+    }
+
+    // Never fall back to a different directory for an inline save.
+    private void StartDirectSave()
+    {
+        try
+        {
+            var folder = sceneFolder?.Invoke();
+            if (folder != null && StorageGuard?.Invoke() == true && source is StorageFolderSource real)
+            {
+                initialSceneFolder = folder;
+                if (!real.Exists(folder) && Path.GetDirectoryName(folder) is { } root)
+                    real.CreateChild(root, "Scene");
+                if (real.Exists(folder) && folder == sceneFolder?.Invoke())
+                {
+                    Current = Address = folder;
+                    ChooseFile();
+                    return;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        ListError = "Cannot verify the Scene folder. Check storage or choose Browse.";
+    }
     internal bool LayoutMode { get; private set; }
     internal bool Saving { get; private set; }
     internal string? ChosenFile { get; private set; }
@@ -14,9 +61,22 @@ internal sealed partial class StorageFolderPicker
     internal Func<string, bool>? ProtectedPath;
     internal bool Creating;
     internal string Filter = "", Address = "", NewFolder = "", FileName = "";
+    private LayoutOrder sort;
+    internal Action<LayoutOrder>? SortChanged;
+    internal LayoutOrder Sort
+    {
+        get => sort;
+        set
+        {
+            if (sort == value) return;
+            sort = value;
+            visible = null;
+        }
+    }
+
     private IReadOnlyList<(string Path, bool File)>? visible;
-    internal IReadOnlyList<(string Path, bool File)> Visible => visible ??= entries.Select(p => (Path: p, File: false))
-        .Concat(Files.Select(p => (Path: p, File: true)))
+    internal IReadOnlyList<(string Path, bool File)> Visible => visible ??= (Library ? Array.Empty<string>() : entries).Select(p => (Path: p, File: false))
+        .Concat(Sort.Apply(Files, modified).Select(p => (Path: p, File: true)))
         .Where(row => (Current == null ? row.Path : Path.GetFileName(row.Path)).Contains(Filter, StringComparison.OrdinalIgnoreCase)).ToArray();
 
     private Func<string?>? sceneFolder;
@@ -32,9 +92,11 @@ internal sealed partial class StorageFolderPicker
         return folder;
     }
 
-    internal void OpenLayout(bool save, Func<string?>? sceneFolder = null)
+    internal void OpenLayout(bool save, Func<string?>? sceneFolder = null, bool folders = false)
     {
         Open(null);
+        DirectSave = false;
+        StartInFolders = folders;
         this.sceneFolder = sceneFolder;
         initialSceneFolder = null;
         LayoutMode = true;
@@ -61,6 +123,7 @@ internal sealed partial class StorageFolderPicker
 
     internal void FilterChanged()
     {
+        ResetReview();
         Selected = null;
         visible = null;
         if (LayoutMode && !Saving) FileName = "";
@@ -68,6 +131,8 @@ internal sealed partial class StorageFolderPicker
 
     private void ChangePath(string? path)
     {
+        CancelListing();
+        EditingPath = false;
         Creating = false;
         Address = path ?? "";
         NewFolder = Filter = "";
@@ -139,8 +204,21 @@ internal sealed partial class StorageFolderPicker
             ListError = "Use the Scene folder or choose a location outside plugin settings and active storage.";
             return;
         }
-        EndOpen();
-        ChosenFile = path;
+        if (Saving && source is StorageFolderSource)
+        {
+            if (File.Exists(path))
+            {
+                Inspect(path, true);
+                return;
+            }
+            try { CompleteChoice(path, new Adapters.LayoutWriteTicket(path, false)); }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                ListError = "Cannot verify the destination. Try another local folder.";
+            }
+            return;
+        }
+        CompleteChoice(path, null);
     }
 }
 

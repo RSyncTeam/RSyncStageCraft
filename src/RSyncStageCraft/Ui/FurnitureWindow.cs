@@ -49,6 +49,7 @@ internal sealed partial class FurnitureWindow
     private int pending;
     // The one selection, and the list's scroll to a selection made elsewhere.
     private readonly SelectionCoordinator selection;
+    private readonly DistanceOrder<AuthoritativeObjectState> distanceOrder = new(a => a);
     private readonly ListFollow follow = new();
 
     internal FurnitureWindow(
@@ -100,6 +101,13 @@ internal sealed partial class FurnitureWindow
         var selected = SelectedHere(chosen, place);
         if (selected is null)
             return false;
+        if (selected is FurnitureState && connection.Runtime.Visibility is { } visibility && visibility.IsHidden(chosen))
+        {
+            DiscardEdits();
+            if (!visibility.RetirementUncertain(chosen) && ImGui.Button("Show locally to edit"))
+                visibility.ToggleLocalVisibility(selected);
+            return true;
+        }
         var connected = connection.Service.Status.IsConnected;
         DrawBuildingTools(selected);
         if (selected is LightState light)
@@ -338,7 +346,7 @@ internal sealed partial class FurnitureWindow
                 Send(connection.Editor.PlaceAsync(here, selected.Identity, placement.Position, placement.Rotation),
                     $"Placed {selected.Name}.");
         }
-        HumanLookControls.ItemTooltip(blocked ?? "Places the previewed item two yalms ahead.");
+        HumanLookControls.ItemTooltip(blocked ?? "Places the previewed item two yalms ahead, facing you.");
         PanelWidgets.NextButton("Place light");
         DrawPlaceLight(connected, here);
     }
@@ -379,6 +387,7 @@ internal sealed partial class FurnitureWindow
             return;
         }
 
+        menu.DrawOrder();
         placedSearch.Draw("furniture-here", "Search furniture and lights");
         if (placedSearch.Changed)
             follow.Recheck();
@@ -394,6 +403,7 @@ internal sealed partial class FurnitureWindow
         var prefix = placed.Length < total ? $"{placed.Length} shown · " : string.Empty;
         ImGui.TextDisabled($"{prefix}Furniture {total - lights} · Lights {lights}");
         HumanLookControls.Info($"{connection.Objects.OwnedCount} drawn on this client.");
+        menu.DrawVisibilitySummary();
         if (placed.Length == 0)
         {
             ImGui.TextDisabled(SceneSearch.Empty(total, "No furniture or lights here."));
@@ -402,6 +412,7 @@ internal sealed partial class FurnitureWindow
         }
 
         var player = pose();
+        placed = (AuthoritativeObjectState[])menu.Order(distanceOrder, placed, player);
         var pitch = PlacedRow + ImGui.GetStyle().ItemSpacing.Y;
         var height = Math.Min(placed.Length, ActorWindow.VisibleRows) * pitch + ImGui.GetStyle().WindowPadding.Y * 2;
         using (var list = ImRaii.Child("##furniture-placed", new Vector2(-1, height), true))
@@ -410,7 +421,8 @@ internal sealed partial class FurnitureWindow
             {
                 var chosen = selection.Selected;
                 var at = chosen is { } target ? Array.FindIndex(placed, state => state.ObjectId == target) : -1;
-                if (follow.Due(selection.Changes, at, pitch, ImGui.GetScrollY(), height - ImGui.GetStyle().WindowPadding.Y * 2) is { } scroll)
+                if (!distanceOrder.PendingMembership &&
+                    follow.Due(selection.Changes, at, pitch, ImGui.GetScrollY(), height - ImGui.GetStyle().WindowPadding.Y * 2, awaitingRow: chosen.HasValue) is { } scroll)
                     ImGui.SetScrollY(scroll);
                 VirtualList.Draw(placed.Length, PlacedRow, index =>
                 {
@@ -418,6 +430,7 @@ internal sealed partial class FurnitureWindow
                     if (placed[index] is LightState light)
                     {
                         using var id = ImRaii.PushId(light.ObjectId.Value.ToString("N"));
+                        menu.DrawEye(light, PlacedRow);
                         var distance = player is null ? (float?)null : Vector3.Distance(player.Position, LightLocalObjectHost.PositionOf(light));
                         PanelWidgets.LightSwatch(light, PlacedRow);
                         var range = $"{light.Range:0.##} y range";
@@ -432,6 +445,7 @@ internal sealed partial class FurnitureWindow
                         ? $"facing {FurnitureEditor.YawDegrees(furniture.Rotation):0} deg"
                         : $"{Vector3.Distance(player.Position, PositionOf(furniture)):0.0} y away";
                     using var scope = ImRaii.PushId(furniture.ObjectId.Value.ToString("N"));
+                    menu.DrawEye(furniture, PlacedRow);
                     icons.Draw(row?.IconId ?? 0, PlacedRow);
                     ImGui.SameLine();
                     if (menu.Row(furniture, isSelected, row?.Name ?? furniture.FurnitureIdentity, "Furniture", detail, PlacedRow))
@@ -482,14 +496,13 @@ internal sealed partial class FurnitureWindow
         // Scrubbing, scrolling or typing changes only the local draft until the edit is finished.
         float x = draft.X, y = draft.Y, z = draft.Z, facing = draft.Facing;
         EditControls.BeginFields();
-        ImGui.TextUnformatted("Position");
-        HumanLookControls.Info(EditControls.EditHint);
+        ScrubControls.PositionHeader(connection.ShowGizmo, locked);
         using (ImRaii.Disabled(locked))
-            ScrubControls.Position("position", ref x, ref y, ref z, ImGui.GetContentRegionAvail().X);
+            ScrubControls.Position(connection.ShowGizmo.Locks, connection.Configuration.Building.Distance, "position", ref x, ref y, ref z, ImGui.GetContentRegionAvail().X);
         DrawGizmoControls(gizmo, canRotate: true);
         using var disabled = ImRaii.Disabled(locked);
         ImGui.TextUnformatted("Facing (degrees)");
-        ScrubControls.FacingBar("transform", ref facing, ImGui.GetContentRegionAvail().X);
+        ScrubControls.FacingBar("transform", ref facing, ImGui.GetContentRegionAvail().X, connection.Configuration.Building.Degrees);
         if (!locked)
         {
             // Only the edited field's own change goes into the draft; its own completion commits it.
@@ -565,10 +578,9 @@ internal sealed partial class FurnitureWindow
         var draftPosition = lightDraft.Position;
         float x = draftPosition.X, y = draftPosition.Y, z = draftPosition.Z;
         EditControls.BeginFields();
-        ImGui.TextUnformatted("Position");
-        HumanLookControls.Info(EditControls.EditHint);
+        ScrubControls.PositionHeader(connection.ShowGizmo, locked);
         using (ImRaii.Disabled(locked))
-            ScrubControls.Position("light-position", ref x, ref y, ref z, ImGui.GetContentRegionAvail().X);
+            ScrubControls.Position(connection.ShowGizmo.Locks, connection.Configuration.Building.Distance, "light-position", ref x, ref y, ref z, ImGui.GetContentRegionAvail().X);
         DrawGizmoControls(gizmo, canRotate: false);
         using var disabled = ImRaii.Disabled(locked);
 
