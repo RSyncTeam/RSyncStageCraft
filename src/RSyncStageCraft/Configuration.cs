@@ -17,6 +17,9 @@ public sealed class Configuration : IPluginConfiguration
     public sealed record PanelPosition(float X, float Y);
     public PanelPosition? ObjectControlsPosition { get; set; }
 
+    public bool LayoutSortByDate { get; set; }
+    public bool LayoutSortDescending { get; set; }
+
     public int Version { get; set; } = 1;
     public int ProtocolVersion { get; set; } = ProtocolConstants.CurrentVersion;
 

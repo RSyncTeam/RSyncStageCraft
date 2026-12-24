@@ -9,7 +9,7 @@ namespace RSyncStageCraft.Ui;
 
 /// <summary>One confirmation at a time, tied to the exact place and connected session.</summary>
 internal sealed partial class SceneToolsPanel(PluginConnection connection, Func<ClientPlace?> location,
-    Func<PlayerPose?> pose, SelectionCoordinator selection, Func<string, bool> protectedPath)
+    Func<PlayerPose?> pose, SelectionCoordinator selection, Func<string, bool> protectedPath, Func<uint, string?> layoutZone)
 {
     private static readonly Vector4 Warning = new(1f, .76f, .37f, 1f);
     private SceneOperations Operations => connection.Service.Scenes;
@@ -59,8 +59,13 @@ internal sealed partial class SceneToolsPanel(PluginConnection connection, Func<
     {
         clear = null;
         restore = null;
+        drag = null;
+        motion = null;
+        moving = false;
+        placing = false;
         placement = null;
         export = null;
+        geometry = null;
     }
 
     internal void Draw(SceneLocation place)
@@ -74,8 +79,23 @@ internal sealed partial class SceneToolsPanel(PluginConnection connection, Func<
         if (!SameContext) return;
         Observe();
         ObserveFile();
-        shown = ImGui.CollapsingHeader("Scene tools");
-        if (!shown) return;
+        shown = true;
+        if (LayoutsOpen)
+        {
+            if (ImGui.Button("Close layouts"))
+            {
+                Dismiss();
+                ResetLayouts();
+            }
+            ImGui.Separator();
+            return;
+        }
+        DrawTools(false);
+        ImGui.Separator();
+    }
+
+    private void DrawTools(bool layouts)
+    {
         if (Context != Access.Ready)
         {
             ImGui.TextDisabled("Catching up with the scene. Your selection is preserved.");
@@ -83,6 +103,12 @@ internal sealed partial class SceneToolsPanel(PluginConnection connection, Func<
         }
         using var id = ImRaii.PushId("rsc-scene-tools");
         if (message.Length > 0) ImGui.TextWrapped(message);
+        if (layouts && fileTask != null && !saving && !DialogOpen && !Operations.HasUncertainOperation)
+        {
+            using var disabled = ImRaii.Disabled(true);
+            DrawLayouts();
+            return;
+        }
         if (command != null || fileTask != null || DialogOpen)
         {
             ImGui.TextDisabled("Waiting for the current action…");
@@ -139,11 +165,32 @@ internal sealed partial class SceneToolsPanel(PluginConnection connection, Func<
             CancelButton();
             return;
         }
-        if (placement != null || export != null)
+        if (placing || export != null)
         {
             DrawPreview();
             return;
         }
+        if (layouts)
+        {
+            DrawLayouts();
+            return;
+        }
+        if (ImGui.Button("Layouts…"))
+        {
+            clearOptions = false;
+            OpenLayouts();
+            return;
+        }
+        ImGui.SameLine();
+        if (ImGui.Button("Clear scene…")) clearOptions = !clearOptions;
+        ImGui.SameLine();
+        if (ImGui.Button("Restore…"))
+        {
+            clearOptions = false;
+            Start(t => Operations.StatusAsync(here, t));
+            return;
+        }
+        if (!clearOptions) return;
         ImGui.TextDisabled("Clear my objects here");
         ImGui.Checkbox("Furnishings", ref furniture);
         ImGui.SameLine();
@@ -154,14 +201,6 @@ internal sealed partial class SceneToolsPanel(PluginConnection connection, Func<
                 Start(t => Operations.PreviewAsync(here, furniture, lights, t));
                 return;
             }
-        ImGui.SameLine();
-        if (ImGui.Button("Check recovery"))
-        {
-            Start(t => Operations.StatusAsync(here, t));
-            return;
-        }
-        ImGui.Separator();
-        DrawLayouts();
     }
 
     private static void Counts(int items, int points) =>
@@ -231,8 +270,8 @@ internal sealed partial class SceneToolsPanel(PluginConnection connection, Func<
                     SceneOperationKind.Restore => "Restored",
                     _ => "Imported",
                 };
+                if (done.OperationKind == SceneOperationKind.ImportLayout) ForgetLayout();
                 message = $"{action} {done.FurnitureCount} furnishings and {done.LightCount} lights. Local display may take a moment.";
-                if (done.OperationKind == SceneOperationKind.ImportLayout) loaded = null;
                 break;
         }
     }

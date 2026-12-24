@@ -532,8 +532,8 @@ jobs:
       run: |
         $ErrorActionPreference = 'Stop'
         $repo = 'https://github.com/RSyncTeam/RSyncStageCraft'
-        $version = '1.0.2.0'
-        $iconUrl = 'https://github.com/RSyncTeam/RSyncStageCraft/releases/download/v1.0.2.0/icon.png'
+        $version = '1.0.3.0'
+        $iconUrl = 'https://github.com/RSyncTeam/RSyncStageCraft/releases/download/v1.0.3.0/icon.png'
         if ($env:EVENT_SHA -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing event commit' }
         $files = @('Glamourer.Api.dll','Penumbra.Api.dll','RSyncStageCraft.dll','RSyncStageCraft.pdb',
           'RSyncStageCraft.Client.dll','RSyncStageCraft.Client.pdb','RSyncStageCraft.Protocol.dll',

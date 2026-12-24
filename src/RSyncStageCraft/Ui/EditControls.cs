@@ -2,6 +2,7 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility.Raii;
 using RSyncStageCraft.Core.Furniture;
+using RSyncStageCraft.Core.Location;
 using RSyncStageCraft.Core.Protocol;
 
 namespace RSyncStageCraft.Ui;
@@ -27,6 +28,18 @@ internal static class EditControls
         return state is null || scene is null || session == 0
             ? null
             : new EditContext(state.ObjectId, scene, session, connection.History.Generation, state.Revision);
+    }
+
+    // Humans can carry a scene ID without an explicit location.
+    internal static bool Here(AuthoritativeObjectState? state, SceneLocation? scene) =>
+        scene is { IsValid: true } place && (state is HumanActorState
+            ? state.SceneId is { } id && id == LocationScenes.SceneFor(place)
+            : state?.Location == place);
+
+    internal static EditContext? CurrentContext(PluginConnection connection, AuthoritativeObjectState? state)
+    {
+        var scene = connection.CurrentScene;
+        return Here(state, scene) ? ContextOf(connection, state, scene) : null;
     }
 
     // The current editor's own fields this frame (ImGui draws on one thread).

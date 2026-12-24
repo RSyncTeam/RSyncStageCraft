@@ -36,7 +36,8 @@ internal sealed record PlayerPose(Vector3 Position, float Rotation, SceneLocatio
 
         var (sin, cos) = MathF.SinCos(Rotation);
         var target = Position + new Vector3(2f * sin, pointLight ? 1.5f : 0f, 2f * cos);
-        return FurnitureTransforms.IsValidPosition(target) ? (target, Rotation) : null;
+        var yaw = pointLight ? Rotation : FurnitureTransforms.WrapAngle(Rotation + MathF.PI);
+        return FurnitureTransforms.IsValidPosition(target) ? (target, yaw) : null;
     }
 }
 
@@ -143,6 +144,15 @@ internal sealed class DalamudLocationProvider : IDisposable
         {
             return LocationNames.None;
         }
+    }
+
+    internal string? LayoutZone(uint territoryId)
+    {
+        try
+        {
+            return data.GetExcelSheet<TerritoryType>().GetRowOrDefault(territoryId)?.PlaceName.ValueNullable?.Name.ExtractText();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
     }
 
     private string? ZoneName(uint territoryId)

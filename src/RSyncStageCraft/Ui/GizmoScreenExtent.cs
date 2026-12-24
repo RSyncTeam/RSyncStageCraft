@@ -6,8 +6,8 @@ namespace RSyncStageCraft.Ui;
 /// <summary>
 /// How far RSC's gizmo reaches
 /// on screen from its centre, with the rules of the ImGuizmo Dalamud pins
-/// (lib/cimguizmo at 60c332cf, ImGuizmo at b32b8658). RSC draws it in World
-/// mode at the default size, so the model is the target's translation only,
+/// (lib/cimguizmo at 60c332cf, ImGuizmo at b32b8658). The model uses
+/// the target's translation and, for local axes, its yaw,
 /// and its scale is ImGuizmo's screen factor: 0.1 clip units over the clip
 /// length of the camera's right vector at the target, with the clip y divided
 /// by the rectangle's width over its height. A segment of that length facing
@@ -65,20 +65,20 @@ internal static class GizmoScreenExtent
     /// Null when the target or any point of the gizmo is at or behind the
     /// camera plane, or a value is not finite.
     /// </summary>
-    internal static float? Radius(in GizmoCamera camera, Vector3 target, int operation)
+    internal static float? Radius(in GizmoCamera camera, Vector3 target, int operation, float yaw = 0)
     {
         if (!float.IsFinite(target.X) || !float.IsFinite(target.Y) || !float.IsFinite(target.Z) ||
             camera.ViewportSize.X < 1 || camera.ViewportSize.Y < 1 ||
             !Matrix4x4.Invert(camera.View, out var viewInverse))
             return null;
-        var mvp = Matrix4x4.CreateTranslation(target) * camera.View * camera.Projection;
+        var world = Matrix4x4.CreateTranslation(target) * camera.View * camera.Projection;
+        var mvp = Matrix4x4.CreateRotationY(yaw) * world;
         if (Clip(mvp, Vector3.Zero) is not { } centerClip)
             return null;
 
-        // GetSegmentLengthClipSpace(0, camera right): the model inverse of a
-        // translation leaves a direction unchanged.
+        // The camera right vector is already in world space.
         var right = new Vector3(viewInverse.M11, viewInverse.M12, viewInverse.M13);
-        if (Clip(mvp, right) is not { } rightClip)
+        if (Clip(world, right) is not { } rightClip)
             return null;
         var ratio = camera.ViewportSize.X / camera.ViewportSize.Y;
         var segment = rightClip - centerClip;

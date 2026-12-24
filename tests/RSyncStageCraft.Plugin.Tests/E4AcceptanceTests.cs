@@ -6,6 +6,19 @@ namespace RSyncStageCraft.Tests;
 
 public sealed class E4AcceptanceTests
 {
+    [Fact]
+    public void LayoutPlayerRequiresValidSameLocationCoordinates()
+    {
+        var location = new SceneLocation(100, null);
+        var player = new Adapters.PlayerPose(new(2, 3, 4), 0, location);
+        Assert.Equal(player.Position, SceneToolsPanel.LayoutPlayer(player, location));
+        Assert.Null(SceneToolsPanel.LayoutPlayer(null, location));
+        Assert.Null(SceneToolsPanel.LayoutPlayer(player, new(101, null)));
+        Assert.Null(SceneToolsPanel.LayoutPlayer(player with { Scene = null }, location));
+        Assert.Null(SceneToolsPanel.LayoutPlayer(player with { Position = new(float.NaN, 0, 0) }, location));
+        Assert.Null(SceneToolsPanel.LayoutPlayer(player with { Position = new(0, 0, 100001) }, location));
+    }
+
     [Theory]
     [InlineData(ServerConnectionState.SyncReady, 1, 1, true, "Ready")]
     [InlineData(ServerConnectionState.Syncing, 1, 1, true, "CatchingUp")]

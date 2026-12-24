@@ -76,6 +76,7 @@ public sealed class Plugin : IDalamudPlugin
                 CommandManager,
                 () => Location.Current,
                 () => Location.Pose,
+                Location.LayoutZone,
                 LogSink.Problem);
             Ui = ui;
             Observations.Record("bootstrap.complete");

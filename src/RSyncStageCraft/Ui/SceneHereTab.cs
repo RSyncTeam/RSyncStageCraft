@@ -28,6 +28,8 @@ internal sealed class SceneHereTab
     private readonly SelectionCoordinator selection;
     private readonly SceneSearch actorSearch = new();
     private readonly SceneSearch furnishingSearch = new();
+    private readonly DistanceOrder<SceneHereRow> actorOrder = new(r => r.State);
+    private readonly DistanceOrder<SceneHereRow> furnishingOrder = new(r => r.State);
     private readonly ListFollow actorsFollow = new();
     private readonly ListFollow furnishingsFollow = new();
 
@@ -69,6 +71,7 @@ internal sealed class SceneHereTab
             var (actorRows, _) = SceneHere.Split(rows);
             var combined = actorRows.Concat(furnishingRows);
             DrawFilter(combined);
+            menu.DrawOrder();
             DrawRows(menu, "##scene-here-actors", actorRows, actorsFollow, actorSearch, "Search actors",
                 SceneHere.ActorCounts(actorRows, ActorCapacityPolicy.ActiveMaximumActorsPerScene));
             ImGui.Spacing();
@@ -141,6 +144,7 @@ internal sealed class SceneHereTab
         var active = rows.FirstOrDefault(row => row.ObjectId == selection.Selected);
         bool Visible(SceneHereRow row) => filter.Accepts(row, self) && SceneFilter.Matches(row, search);
         ImGui.TextUnformatted(counts);
+        if (follow == furnishingsFollow) menu.DrawVisibilitySummary();
         search.Draw(listId, hint);
         if (search.Changed)
             follow.Recheck();
@@ -159,6 +163,9 @@ internal sealed class SceneHereTab
         }
         if (rows.Count < total)
             ImGui.TextDisabled($"{rows.Count} shown");
+        var player = pose();
+        var order = follow == actorsFollow ? actorOrder : furnishingOrder;
+        rows = menu.Order(order, rows, player);
         var pitch = Row + ImGui.GetStyle().ItemSpacing.Y;
         var height = Math.Min(rows.Count, ActorWindow.VisibleRows) * pitch + ImGui.GetStyle().WindowPadding.Y * 2;
         using var list = ImRaii.Child(listId, new Vector2(-1, height), true);
@@ -174,10 +181,10 @@ internal sealed class SceneHereTab
                 break;
             }
         }
-        if (follow.Due(selection.Changes, at, pitch, ImGui.GetScrollY(), height - ImGui.GetStyle().WindowPadding.Y * 2) is { } scroll)
+        if (!order.PendingMembership &&
+            follow.Due(selection.Changes, at, pitch, ImGui.GetScrollY(), height - ImGui.GetStyle().WindowPadding.Y * 2, awaitingRow: chosen.HasValue) is { } scroll)
             ImGui.SetScrollY(scroll);
         var status = connection.HumanShared?.HostStatus;
-        var player = pose();
         VirtualList.Draw(rows.Count, Row, index =>
         {
             var row = rows[index];
@@ -191,6 +198,7 @@ internal sealed class SceneHereTab
                 : self is not { IsValid: true } ? "Shared" : mine ? "Shared · You" : "Shared · Other";
             var kind = stage ?? row.DisplayKind;
             var tip = $"{row.Name} · {SceneHere.KindText(row, stage)} · {row.Ownership}";
+            if (row.State is { } item) menu.DrawEye(item, Row);
             if (row.State is LightState light)
             {
                 PanelWidgets.LightSwatch(light, Row);

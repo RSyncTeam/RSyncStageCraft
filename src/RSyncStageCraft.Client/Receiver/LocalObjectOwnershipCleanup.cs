@@ -111,10 +111,14 @@ public sealed class LocalObjectOwnershipCleanup
             Cancelled: false);
     }
 
-    public async Task<LocalObjectOwnershipCleanupResult> CleanupObjectAsync(
+    public Task<LocalObjectOwnershipCleanupResult> CleanupObjectAsync(
         ReceiverSessionKey session,
         RscObjectId objectId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        CleanupObjectAsync(session, objectId, null, cancellationToken);
+
+    internal async Task<LocalObjectOwnershipCleanupResult> CleanupObjectAsync(
+        ReceiverSessionKey session, RscObjectId objectId, Action? unconfirmed, CancellationToken cancellationToken)
     {
         if (!session.IsValid || !objectId.IsValid)
             return default;
@@ -125,7 +129,7 @@ public sealed class LocalObjectOwnershipCleanup
 
         try
         {
-            var released = await ReleaseReservationAsync(reservation, cancellationToken)
+            var released = await ReleaseReservationAsync(reservation, cancellationToken, unconfirmed)
                 .ConfigureAwait(false);
             return released
                 ? new(1, 0, HasRemaining: false, Cancelled: false)
@@ -146,7 +150,8 @@ public sealed class LocalObjectOwnershipCleanup
 
     private async Task<bool> ReleaseReservationAsync(
         LocalObjectReservation reservation,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action? unconfirmed = null)
     {
         if (reservation.Compensation is { } compensation)
         {
@@ -165,6 +170,7 @@ public sealed class LocalObjectOwnershipCleanup
                     () =>
                     {
                         var released = runtime.ReleaseOwned(claimed);
+                        if (released.Succeeded && released.Error is not null) unconfirmed?.Invoke();
                         return released.Succeeded &&
                             ledger.TryCompleteCompensationRelease(reservation.Token, claimed);
                     },
@@ -201,6 +207,7 @@ public sealed class LocalObjectOwnershipCleanup
                 () =>
                 {
                     var released = runtime.ReleaseOwned(primaryClaimed);
+                    if (released.Succeeded && released.Error is not null) unconfirmed?.Invoke();
                     return released.Succeeded &&
                         ledger.TryCompleteRelease(reservation.Token, primaryClaimed);
                 },

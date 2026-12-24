@@ -117,7 +117,7 @@ internal sealed class HumanActorsSection
         // The hover names why Place is disabled (also while a change is waiting); the
         // longer guidance is on the marker beside it.
         HumanLookControls.ItemTooltip(blocked ?? (placing ? UiText.ActorPending
-            : $"Two yalms ahead, facing your way. Humans and creatures share at most {ActorCapacityPolicy.ActiveMaximumActorsPerScene} actors per scene, in any mix."));
+            : $"Two yalms ahead, facing you. Humans and creatures share at most {ActorCapacityPolicy.ActiveMaximumActorsPerScene} actors per scene, in any mix."));
         HumanLookControls.Info(UiText.PlaceNote);
         if (blocked is not null && blocked != prompt)
             ImGui.TextColored(Waiting, blocked);
@@ -257,10 +257,9 @@ internal sealed class HumanActorsSection
         var position = draft.Position;
         float x = position.X, y = position.Y, z = position.Z, facing = draft.Facing;
         EditControls.BeginFields();
-        ImGui.TextUnformatted("Position");
-        HumanLookControls.Info(EditControls.EditHint);
+        ScrubControls.PositionHeader(connection.ShowGizmo, locked);
         using (ImRaii.Disabled(locked))
-            ScrubControls.Position("human-position", ref x, ref y, ref z, ImGui.GetContentRegionAvail().X);
+            ScrubControls.Position(connection.ShowGizmo.Locks, connection.Configuration.Building.Distance, "human-position", ref x, ref y, ref z, ImGui.GetContentRegionAvail().X);
         GizmoModes.Toggle(connection.ShowGizmo, canRotate: true);
         if (view.Phase != HumanGizmoPhase.Idle || (connection.ShowGizmo.Shown && status?.Kind != HumanHostStatusKind.Visible))
             ImGui.TextDisabled(view.Phase switch
@@ -275,7 +274,7 @@ internal sealed class HumanActorsSection
         using (ImRaii.Disabled(locked))
         {
             ImGui.TextUnformatted("Facing (degrees)");
-            ScrubControls.FacingBar("human", ref facing, ImGui.GetContentRegionAvail().X);
+            ScrubControls.FacingBar("human", ref facing, ImGui.GetContentRegionAvail().X, connection.Configuration.Building.Degrees);
             if (!locked)
             {
                 // Only the edited field's own change goes into the draft; its own completion commits it.

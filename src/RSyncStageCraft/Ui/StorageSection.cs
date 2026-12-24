@@ -948,19 +948,21 @@ internal sealed class StorageSection
     {
         if (!ImGui.Button(label))
             return;
+        message = OpenFolder(path);
+    }
+
+    internal static string? OpenFolder(string path)
+    {
         if (!Directory.Exists(path))
-        {
-            message = "That folder does not exist yet: it is created when something is first stored there.";
-            return;
-        }
+            return "That folder does not exist yet. Save a file there first.";
         try
         {
             using var opened = Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
-            message = null;
+            return null;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            message = $"The folder could not be opened ({exception.GetType().Name}).";
+            return $"The folder could not be opened ({exception.GetType().Name}).";
         }
     }
 }

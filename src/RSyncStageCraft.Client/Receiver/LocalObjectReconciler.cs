@@ -21,6 +21,7 @@ public sealed class LocalObjectReconciler
     private readonly ILocalObjectRuntimePort runtime;
     private readonly IReceiverReadinessPort readiness;
     private readonly ILocalObjectVisibility? visibility;
+    private readonly LocalObjectOwnershipCleanup inlineCleanup;
     private readonly TimeSpan loadTimeout;
     private readonly TimeProvider time;
 
@@ -56,6 +57,7 @@ public sealed class LocalObjectReconciler
         this.runtime = runtime;
         this.readiness = readiness;
         this.visibility = visibility;
+        inlineCleanup = new LocalObjectOwnershipCleanup(ledger, new ReceiverActorRuntime.OnGameThread(), runtime);
         this.time = time ?? TimeProvider.System;
         this.loadTimeout = loadTimeout ?? DefaultLoadTimeout;
         if (this.loadTimeout <= TimeSpan.Zero || this.loadTimeout > TimeSpan.FromMinutes(2))
@@ -103,7 +105,12 @@ public sealed class LocalObjectReconciler
         // Not here (another zone, house or ward): desired, but no instance.
         // A location change resets the whole domain, so nothing owned can be
         // left behind for an object that stops being visible.
-        if (!IsVisibleHere(desiredState))
+        if (desiredFence is DesiredLocalObjectStore store && store.IsHidden(token.ObjectId))
+        {
+            if (!ledger.TryGetObject(token.Session, token.ObjectId, out _))
+                return new(LocalObjectReconcileStatus.Applied);
+        }
+        else if (!IsVisibleHere(desiredState))
             return new(LocalObjectReconcileStatus.Applied);
 
         var reservationIsCurrent = desiredFence.TryExecuteCurrent(
@@ -162,6 +169,9 @@ public sealed class LocalObjectReconciler
         {
             return new(LocalObjectReconcileStatus.Stale);
         }
+
+        if (HideOnGameThread(token) is { } hidden)
+            return hidden;
 
         if (reservation.Compensation is { })
         {
@@ -396,6 +406,26 @@ public sealed class LocalObjectReconciler
         }
     }
 
+    // Called inside the exact desired fence on the game thread. A host can
+    // retire its receipt but report a native cleanup warning. In that case
+    // never call release again on that receipt or spawn a possible duplicate.
+    private LocalObjectReconcileResult? HideOnGameThread(LocalObjectApplyToken token)
+    {
+        if (desiredFence is not DesiredLocalObjectStore store || !store.IsHidden(token.ObjectId))
+            return null;
+        if (!store.RetirementUncertain(token.ObjectId))
+        {
+            var cleanup = inlineCleanup.CleanupObjectAsync(token.Session, token.ObjectId,
+                () => store.BlockUncertainRelease(token), CancellationToken.None);
+            if (cleanup.IsCompletedSuccessfully && !cleanup.Result.HasRemaining &&
+                !store.RetirementUncertain(token.ObjectId))
+                return new(LocalObjectReconcileStatus.Applied);
+            store.BlockUncertainRelease(token);
+        }
+        return new(LocalObjectReconcileStatus.PermanentFailure,
+            Error: "Local cleanup could not be confirmed. Reveal blocked for this session.");
+    }
+
     private bool IsVisibleHere(AuthoritativeObjectState desiredState)
     {
         if (visibility is null)
@@ -473,6 +503,8 @@ public sealed class LocalObjectReconciler
     {
         if (!ledger.TryGet(token, out var reservation) || reservation.Handle != loading)
             return new(LocalObjectReconcileStatus.Stale);
+        if (HideOnGameThread(token) is { } hidden)
+            return hidden;
         if (ledger.IsApplied(token))
             return new(LocalObjectReconcileStatus.Applied, loading);
 

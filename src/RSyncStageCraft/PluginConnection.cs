@@ -318,6 +318,7 @@ internal sealed class PluginConnection
 
     /// <summary>The one Show gizmo toggle every editor and both overlays share (UI state only).</summary>
     internal Ui.GizmoToggle ShowGizmo { get; } = new();
+    internal SceneLocation? CurrentScene => scenes.Current;
 
     /// <summary>This session's own confirmed transform edits, for Undo and Redo (never persisted).</summary>
     internal TransformHistory History { get; } = new();

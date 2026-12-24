@@ -9,7 +9,7 @@ namespace RSyncStageCraft.Adapters;
 /// P/Invoke the storage work uses is declared here and nowhere else, each with
 /// <c>SetLastError = true</c>; a test pins the list. No WOF function is declared.
 /// </summary>
-internal static class StorageNative
+internal static partial class StorageNative
 {
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const int ErrorAccessDenied = 5;

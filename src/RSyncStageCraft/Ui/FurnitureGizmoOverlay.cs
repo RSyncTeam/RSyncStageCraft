@@ -35,6 +35,9 @@ internal sealed unsafe class FurnitureGizmoOverlay
     private bool dragging;
     private Vector3 dragStart;
     private Quaternion dragFacing;
+    private AxisLocks locks;
+    private bool localAxes;
+    private EditContext? dragContext;
     private Matrix4x4? rawDrag;
     private bool lastBypass;
 
@@ -82,9 +85,16 @@ internal sealed unsafe class FurnitureGizmoOverlay
             return;
         }
         var state = connection.Runtime.DesiredLocalObject(selected);
-        if (state is null || (view.Phase == FurnitureGizmoPhase.Idle && !connection.Objects.IsDrawn(selected)))
+        var context = EditControls.CurrentContext(connection, state);
+        if (state is null || context is null || connection.Runtime.IsHidden(selected) ||
+            (dragging && dragContext != context) ||
+            (view.Phase == FurnitureGizmoPhase.Idle && !connection.Objects.IsDrawn(selected)))
         {
-            StopDragging();
+            if (dragging)
+            {
+                dragging = false;
+                gizmo.Cancel("The selected object changed or is hidden. The move was discarded.");
+            }
             return;
         }
 
@@ -122,8 +132,10 @@ internal sealed unsafe class FurnitureGizmoOverlay
                 ActorState actor => ActorLocalObjectHost.RotationOf(actor),
                 _ => FurnitureLocalObjectHost.ToQuaternion(((FurnitureState)state).Rotation),
             };
-        var matrix = dragging && state is not ActorState && rawDrag is { } raw
-            ? raw : GizmoCameraMath.Compose(position, rotation);
+        var local = light is null && (dragging ? localAxes : connection.ShowGizmo.LocalAxes);
+        var orientation = local ? Quaternion.CreateFromAxisAngle(Vector3.UnitY, FurnitureTransforms.Yaw(rotation)) : rotation;
+        var matrix = dragging && rawDrag is { } raw
+            ? raw : GizmoCameraMath.Compose(position, orientation);
 
         using (ImRaii.PushStyle(ImGuiStyleVar.WindowPadding, Vector2.Zero))
         {
@@ -141,7 +153,7 @@ internal sealed unsafe class FurnitureGizmoOverlay
                 var operation = GizmoModes.Operation(view.Mode, canRotate: light is null);
                 // The same calls as before, in the same order, through the seam (the range outline before Manipulate).
                 var pass = GizmoPass.Run(native, gizmoId, (nint)ImGui.GetBackgroundDrawList().Handle, camera, (int)operation, ref matrix,
-                    light is null ? null : () => DrawRangeOutline(camera, position, light.Range));
+                    light is null ? null : () => DrawRangeOutline(camera, position, light.Range), local);
                 var changed = pass.Changed;
                 var inUse = pass.InUse;
 
@@ -153,6 +165,9 @@ internal sealed unsafe class FurnitureGizmoOverlay
                 {
                     dragStart = position;
                     dragFacing = rotation;
+                    dragContext = context;
+                    localAxes = local;
+                    locks = connection.ShowGizmo.Locks;
                     rawDrag = null;
                     dragging = true;
                     gizmo.BeginDrag(state);
@@ -165,14 +180,14 @@ internal sealed unsafe class FurnitureGizmoOverlay
                 if (dragging && (changed || modifierChanged) &&
                     GizmoCameraMath.TryDecompose(matrix, out var newPosition, out var newRotation))
                 {
+                    rawDrag = matrix;
                     if (state is FurnitureState or LightState)
                     {
-                        rawDrag = matrix;
                         lastBypass = bypass;
                         var prefs = connection.Configuration.Building;
-                        (newPosition, newRotation) = prefs.Snap(dragStart, dragFacing, newPosition, newRotation, bypass);
+                        (newPosition, newRotation) = prefs.Snap(dragStart, dragFacing, newPosition, newRotation, bypass, localAxes);
                     }
-                    gizmo.Drag(newPosition, newRotation);
+                    gizmo.Drag(locks.Apply(dragStart, newPosition), newRotation);
                 }
                 if (dragging && !inUse)
                     StopDragging();
@@ -197,6 +212,14 @@ internal sealed unsafe class FurnitureGizmoOverlay
                 GizmoCameraMath.TryProject(camera, to, out var b))
                 draw.AddLine(a, b, color, 1.5f);
         }
+    }
+
+    internal void CancelForLayouts()
+    {
+        if (!dragging) return;
+        dragging = false;
+        rawDrag = null;
+        connection.Gizmo.Cancel(GizmoModes.HiddenDuringDrag);
     }
 
     private void StopDragging()

@@ -51,6 +51,8 @@ internal sealed class ActorWindow
     // The one selection, and the list's scroll to a selection made elsewhere.
     private readonly SelectionCoordinator selection;
     private readonly SceneSearch placedSearch = new();
+    private readonly DistanceOrder<ActorState> creatureOrder = new(a => a);
+    private readonly DistanceOrder<HumanActorState> humanOrder = new(a => a);
     private readonly ListFollow follow = new();
 
     internal ActorWindow(PluginConnection connection, Func<ClientPlace?> location, Func<PlayerPose?> pose, SelectionCoordinator selection, MainWindowNavigation navigation)
@@ -305,7 +307,7 @@ internal sealed class ActorWindow
         }
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             ImGui.SetTooltip(blocked ??
-                $"Two yalms ahead, facing your way, at scale 1. At most {ActorCapacityPolicy.ActiveMaximumActorsPerScene} actors per scene.");
+                $"Two yalms ahead, facing you, at scale 1. At most {ActorCapacityPolicy.ActiveMaximumActorsPerScene} actors per scene.");
         if (blocked is not null)
             ImGui.TextColored(Waiting, blocked);
     }
@@ -331,6 +333,7 @@ internal sealed class ActorWindow
         if (ActorNotices.LeftUntouched(connection.Objects.Actors?.Abandoned.Count ?? 0) is { } orphaned)
             ImGui.TextColored(new Vector4(1f, 0.75f, 0.3f, 1f), orphaned);
         var total = humanRows.Count + placed.Length;
+        menu.DrawOrder();
         placedSearch.Draw("actors-here", "Search actors");
         if (placedSearch.Changed)
             follow.Recheck();
@@ -364,6 +367,8 @@ internal sealed class ActorWindow
         }
 
         var player = pose();
+        humanRows = menu.Order(humanOrder, humanRows, player);
+        placed = (ActorState[])menu.Order(creatureOrder, placed, player);
         var self = connection.Service.SelfUserId;
         // Five rows, scrolling beyond five, virtualized; humans first, then non-humans.
         var pitch = PlacedRow + ImGui.GetStyle().ItemSpacing.Y;
@@ -374,7 +379,8 @@ internal sealed class ActorWindow
             {
                 var chosen = selection.Selected;
                 var index = chosen is null ? -1 : IndexOf(humanRows, placed, chosen.Value);
-                if (follow.Due(selection.Changes, index, pitch, ImGui.GetScrollY(), height - ImGui.GetStyle().WindowPadding.Y * 2) is { } scroll)
+                if (!creatureOrder.PendingMembership && !humanOrder.PendingMembership &&
+                    follow.Due(selection.Changes, index, pitch, ImGui.GetScrollY(), height - ImGui.GetStyle().WindowPadding.Y * 2, awaitingRow: chosen.HasValue) is { } scroll)
                     ImGui.SetScrollY(scroll);
                 VirtualList.Draw(lines, PlacedRow, row =>
                 {
@@ -485,10 +491,9 @@ internal sealed class ActorWindow
         var position = draft.Position;
         float x = position.X, y = position.Y, z = position.Z, facing = draft.Facing, scale = draft.Scale;
         EditControls.BeginFields();
-        ImGui.TextUnformatted("Position");
-        HumanLookControls.Info(EditControls.EditHint);
+        ScrubControls.PositionHeader(connection.ShowGizmo, locked);
         using (ImRaii.Disabled(locked))
-            ScrubControls.Position("actor-position", ref x, ref y, ref z, ImGui.GetContentRegionAvail().X);
+            ScrubControls.Position(connection.ShowGizmo.Locks, connection.Configuration.Building.Distance, "actor-position", ref x, ref y, ref z, ImGui.GetContentRegionAvail().X);
         DrawGizmoControls(gizmo);
         using (ImRaii.Disabled(locked))
         {
@@ -496,7 +501,7 @@ internal sealed class ActorWindow
             ScrubControls.Bar("actor-scale", ref scale, ActorLimits.MinimumScale, ActorLimits.MaximumScale, "%.3f",
                 $"Scale ({ActorLimits.MinimumScale} to {ActorLimits.MaximumScale})", ImGui.GetContentRegionAvail().X);
             ImGui.TextUnformatted("Facing (degrees)");
-            ScrubControls.FacingBar("actor", ref facing, ImGui.GetContentRegionAvail().X);
+            ScrubControls.FacingBar("actor", ref facing, ImGui.GetContentRegionAvail().X, connection.Configuration.Building.Degrees);
             if (!locked)
             {
                 // Only the edited field's own change goes into the draft; its own completion commits it.

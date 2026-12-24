@@ -1627,6 +1627,10 @@ public sealed class ReleaseDebugSeparationTests
         // RSC's own picker. Dalamud's file dialog (which reads folders inside
         // its own ImGui scopes) is not used at all.
         Assert.DoesNotContain(Plugin.ReferencedTypeNames, name => name.StartsWith("Dalamud.Interface.ImGuiFileDialog.", StringComparison.Ordinal));
+        var registryReads = Plugin.ReferenceCallers(m => m.Type.StartsWith("Microsoft.Win32.Registry", StringComparison.Ordinal));
+        Assert.Equal("Downloads", Assert.Single(registryReads).Name);
+        Assert.DoesNotContain(Plugin.CalledBy(m => m.Name == "Downloads"),
+            m => m.Type.StartsWith("Microsoft.Win32.Registry", StringComparison.Ordinal) && m.Name != "GetValue");
         // Only the source reads folders and drives; the window reads none and never reaches the source.
         Assert.All(Plugin.ReferenceCallers(target => target.Type is "System.IO.Directory" or "System.IO.DriveInfo" or "System.IO.DirectoryInfo")
                 .Where(caller => caller.Type.StartsWith(picker, StringComparison.Ordinal) || caller.Type.StartsWith(view, StringComparison.Ordinal) ||

@@ -290,6 +290,131 @@ public sealed class ReceiverLocalObjectRuntimeTests
         Assert.Equal(ApplyDomainPhase.Open, runtime.LocalObjectDomain.Phase);
     }
 
+    [Fact]
+    public async Task HideReleasesOnlyLocalReceiptAndRevealUsesLatestDesiredState()
+    {
+        var ports = new RuntimePorts();
+        var runtime = Runtime(ports);
+        var session = new ReceiverSessionKey(1, 1, 1);
+        Assert.True(runtime.TryActivate(session));
+        var store = runtime.LocalObjectStore!;
+        var furniture = Furniture(ObjectId(), 1, "furniture:indoor:6000", 1);
+        var light = Light(ObjectId(), 1, "point", 1);
+        runtime.StageSnapshot(session, new ObjectSnapshotMessage(new ServerSequence(1), [furniture, light], []));
+        await runtime.PumpAsync(session, DateTimeOffset.UtcNow);
+        var snapshot = runtime.GetDesiredLocalObjects();
+        Assert.True(store.ToggleLocalVisibility(furniture));
+        await runtime.PumpAsync(session, DateTimeOffset.UtcNow);
+        Assert.Same(snapshot, runtime.GetDesiredLocalObjects());
+        Assert.Equal(1, runtime.State.OwnedLocalObjects);
+        Assert.Equal(1, ports.ReleaseCalls);
+        Assert.Contains("release:Furniture:1", ports.Events);
+        var moved = furniture with { Revision = new ObjectRevision(2), Position = new Vector3State(8, 2, 3) };
+        Assert.True(runtime.AcceptUpdated(session, new ObjectUpdatedMessage(new ServerSequence(2), moved)).Accepted);
+        await runtime.PumpAsync(session, DateTimeOffset.UtcNow);
+        Assert.False(store.ToggleLocalVisibility(furniture));
+        Assert.Equal(2, ports.SpawnCalls);
+        Assert.Equal(0, ports.ApplyCalls);
+        Assert.True(store.ToggleLocalVisibility(moved));
+        await runtime.PumpAsync(session, DateTimeOffset.UtcNow);
+        Assert.Equal(moved, ports.LastSpawned);
+        Assert.Equal(3, ports.SpawnCalls);
+        Assert.Equal(2, runtime.State.OwnedLocalObjects);
+
+        Assert.True(store.ToggleLocalVisibility(light));
+        await runtime.PumpAsync(session, DateTimeOffset.UtcNow);
+        Assert.True(runtime.AcceptDeleted(session, new ObjectDeletedMessage(new ServerSequence(3),
+            new ObjectTombstone(light.ObjectId, RscObjectKind.Light, new ObjectRevision(2)))).Accepted);
+        Assert.Equal((0, 0), store.VisibilityCounts);
+        store.RevealAll();
+        await runtime.PumpAsync(session, DateTimeOffset.UtcNow);
+        Assert.Equal(3, ports.SpawnCalls);
+        Assert.Equal(2, ports.ReleaseCalls);
+        Assert.True(store.ToggleLocalVisibility(moved));
+        await runtime.DisconnectAsync(session);
+        Assert.Equal((0, 0), store.VisibilityCounts);
+        Assert.False(store.ToggleLocalVisibility(moved));
+    }
+
+    [Fact]
+    public async Task HideDuringLoadingCancelsPollAndRapidToggleRetainsLastIntent()
+    {
+        var ports = new RuntimePorts();
+        ports.SpawnStatuses.Enqueue(ApplyPortStatus.AwaitingPayload);
+        var runtime = Runtime(ports);
+        var session = new ReceiverSessionKey(1, 1, 1);
+        Assert.True(runtime.TryActivate(session));
+        var store = runtime.LocalObjectStore!;
+        var item = Furniture(ObjectId(), 1, "furniture:indoor:6000", 1);
+        runtime.StageSnapshot(session, new ObjectSnapshotMessage(new ServerSequence(1), [item], []));
+        ports.AfterDispatch = () =>
+        {
+            ports.AfterDispatch = null;
+            Assert.True(store.ToggleLocalVisibility(item));
+        };
+        await runtime.PumpAsync(session, DateTimeOffset.UtcNow);
+        Assert.Equal(1, ports.ReleaseCalls);
+        Assert.Equal(0, ports.ApplyCalls);
+        Assert.Equal(0, runtime.State.OwnedLocalObjects);
+        Assert.True(store.ToggleLocalVisibility(item));
+        Assert.True(store.ToggleLocalVisibility(item));
+        Assert.True(store.ToggleLocalVisibility(item));
+        await runtime.PumpAsync(session, DateTimeOffset.UtcNow);
+        Assert.Equal(2, ports.SpawnCalls);
+        Assert.Equal(1, runtime.State.OwnedLocalObjects);
+    }
+
+    [Theory]
+    [InlineData(ApplyPortStatus.Succeeded)]
+    [InlineData(ApplyPortStatus.TransientFailure)]
+    public async Task UncertainRetirementBlocksRevealWithoutDuplicateSpawn(ApplyPortStatus status)
+    {
+        var ports = new RuntimePorts { ReleaseStatus = status, ReleaseWarning = "unconfirmed" };
+        var runtime = Runtime(ports);
+        var session = new ReceiverSessionKey(1, 1, 1);
+        Assert.True(runtime.TryActivate(session));
+        var store = runtime.LocalObjectStore!;
+        var light = Light(ObjectId(), 1, "point", 1);
+        runtime.StageSnapshot(session, new ObjectSnapshotMessage(new ServerSequence(1), [light], []));
+        await runtime.PumpAsync(session, DateTimeOffset.UtcNow);
+        Assert.True(store.ToggleLocalVisibility(light));
+        var result = await runtime.PumpAsync(session, DateTimeOffset.UtcNow);
+        Assert.Equal(LocalObjectReconcileStatus.PermanentFailure, Assert.Single(result.LocalWork!).Outcome.Status);
+        Assert.False(store.ToggleLocalVisibility(light));
+        store.RevealAll();
+        Assert.Equal((1, 1), store.VisibilityCounts);
+        await runtime.PumpAsync(session, DateTimeOffset.UtcNow);
+        Assert.Equal(1, ports.SpawnCalls);
+        Assert.Equal(1, ports.ReleaseCalls);
+    }
+
+    [Fact]
+    public async Task ShowAllDrainsBeyondMailboxCapacityAndExcludesActors()
+    {
+        var ports = new RuntimePorts();
+        var runtime = new ReceiverActorRuntime(ports, ports,
+            new ReceiverActorRuntimeLimits(4, 1, 1, 1, 1, 1, 1), localObjectRuntime: ports);
+        var session = new ReceiverSessionKey(1, 1, 1);
+        Assert.True(runtime.TryActivate(session));
+        var store = runtime.LocalObjectStore!;
+        var actor = new ActorState(ObjectId(), new ObjectRevision(1), new RscUserId("owner"), null, 4242,
+            new Vector3State(1, 2, 3), 0, 1, ActorControlState.Default);
+        var lights = Enumerable.Range(0, 3).Select(_ => Light(ObjectId(), 1, "point", 1)).ToArray();
+        runtime.StageSnapshot(session, new ObjectSnapshotMessage(new ServerSequence(1), [actor, .. lights], []));
+        for (var i = 0; i < 4; i++) await runtime.PumpAsync(session, DateTimeOffset.UtcNow);
+        Assert.Equal(4, ports.SpawnCalls);
+        Assert.False(store.ToggleLocalVisibility(actor));
+        foreach (var light in lights) Assert.True(store.ToggleLocalVisibility(light));
+        for (var i = 0; i < 3; i++) await runtime.PumpAsync(session, DateTimeOffset.UtcNow);
+        Assert.Equal(3, ports.ReleaseCalls);
+        Assert.Equal((3, 0), store.VisibilityCounts);
+        store.RevealAll();
+        for (var i = 0; i < 3; i++) await runtime.PumpAsync(session, DateTimeOffset.UtcNow);
+        Assert.Equal((0, 0), store.VisibilityCounts);
+        Assert.Equal(7, ports.SpawnCalls);
+        Assert.Equal(4, runtime.State.OwnedLocalObjects);
+    }
+
     private static ReceiverActorRuntime Runtime(
         RuntimePorts ports,
         int maximumCleanupEntriesPerPass = 4,
@@ -329,6 +454,8 @@ public sealed class ReceiverLocalObjectRuntimeTests
         public bool IsReady => true;
         public Queue<ApplyPortStatus> SpawnStatuses { get; } = new();
         public ApplyPortStatus ReleaseStatus { get; set; } = ApplyPortStatus.Succeeded;
+        public string? ReleaseWarning { get; set; }
+        public AuthoritativeObjectState? LastSpawned { get; private set; }
         public int SpawnCalls { get; private set; }
         public int ApplyCalls { get; private set; }
         public int ReleaseCalls { get; private set; }
@@ -362,9 +489,10 @@ public sealed class ReceiverLocalObjectRuntimeTests
             var status = SpawnStatuses.TryDequeue(out var configured)
                 ? configured
                 : ApplyPortStatus.Succeeded;
-            if (status != ApplyPortStatus.Succeeded)
+            if (status is not (ApplyPortStatus.Succeeded or ApplyPortStatus.AwaitingPayload))
                 return new(status, Error: "spawn failed");
 
+            LastSpawned = request.DesiredState;
             var handle = new LocalObjectInstanceHandle(
                 Guid.NewGuid(),
                 request.Token.ObjectId,
@@ -372,7 +500,7 @@ public sealed class ReceiverLocalObjectRuntimeTests
                 request.SpawnGeneration);
             localObjects.Add(handle.OwnershipId, handle);
             Events.Add($"spawn:{handle.Kind}:{request.Identity.Value}:{handle.SpawnGeneration}");
-            return new(ApplyPortStatus.Succeeded, handle);
+            return new(status, handle);
         }
 
         public ApplyPortResult ApplyOwned(
@@ -396,7 +524,7 @@ public sealed class ReceiverLocalObjectRuntimeTests
                 localObjects.Remove(handle.OwnershipId);
             return new(
                 ReleaseStatus,
-                ReleaseStatus == ApplyPortStatus.Succeeded ? null : "release failed");
+                ReleaseStatus == ApplyPortStatus.Succeeded ? ReleaseWarning : "release failed");
         }
     }
 

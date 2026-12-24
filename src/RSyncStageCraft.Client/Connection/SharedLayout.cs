@@ -9,7 +9,16 @@ using RSyncStageCraft.Core.Storage;
 
 namespace RSyncStageCraft.Core.Connection;
 
+internal interface ILayoutWriteTicket
+{
+    IDisposable LockParent(string path);
+    void DiscardStage(string path, byte[] expected);
+    void Commit(string staged, string path, byte[] expected, Func<bool>? storageReady);
+}
+
 internal enum LayoutScope { Selection, Nearby, Location }
+
+internal sealed class LayoutTooLargeException : IOException { }
 
 /// <summary>Portable, versioned data only. No envelopes, object IDs, owners, paths or session state.</summary>
 internal sealed class SharedLayout
@@ -18,6 +27,8 @@ internal sealed class SharedLayout
     internal LayoutPreview Original { get; }
     internal Vector3 Anchor { get; }
     private SharedLayout(LayoutPreview original, Vector3 anchor) => (Original, Anchor) = (original, anchor);
+    internal SharedLayout WithAnchor(Vector3 point) => FurnitureTransforms.IsValidPosition(point)
+        ? new(Original, point) : throw new ArgumentOutOfRangeException(nameof(point));
 
     private sealed record Document(int Version, SceneLocation Source, Vector3State Anchor, Entry[] Objects);
     [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
@@ -152,17 +163,20 @@ internal sealed class SharedLayout
         Parent(path);
         if (StorageFiles.IsLink(new FileInfo(path))) throw new InvalidDataException();
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (stream.Length is 0 or > ProtocolLimits.MaximumControlMessageBytes) throw new InvalidDataException();
+        if (stream.Length > ProtocolLimits.MaximumControlMessageBytes) throw new LayoutTooLargeException();
+        if (stream.Length == 0) throw new InvalidDataException();
         var data = new byte[stream.Length];
         stream.ReadExactly(data);
         if (stream.ReadByte() != -1) throw new InvalidDataException();
         return Decode(data);
     }
 
-    internal void Write(string path)
+    internal void Write(string path, ILayoutWriteTicket? ticket = null, Func<bool>? storageReady = null)
     {
         var folder = Parent(path);
         var data = Encode();
+        if (storageReady?.Invoke() == false) throw new IOException();
+        using var held = ticket?.LockParent(path);
         var temp = Path.Combine(folder, $"rsc-layout-{Guid.NewGuid():N}.tmp");
         var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         try
@@ -172,11 +186,16 @@ internal sealed class SharedLayout
                 stream.Write(data);
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(temp, path, overwrite: false);
+            if (storageReady?.Invoke() == false) throw new IOException();
+            if (ticket == null) File.Move(temp, path, overwrite: false);
+            else ticket.Commit(temp, path, data, storageReady);
         }
         catch
         {
-            StorageFiles.TryDeleteFile(temp);
+            // A failed replacement can leave either name pointing at recovery material.
+            // Do not delete an unverified path after releasing the staging handle.
+            if (ticket == null) StorageFiles.TryDeleteFile(temp);
+            else ticket.DiscardStage(temp, data);
             throw;
         }
     }

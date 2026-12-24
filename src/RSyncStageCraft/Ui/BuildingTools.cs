@@ -217,25 +217,27 @@ internal sealed partial class FurnitureWindow
         var p = Preferences;
         var enabled = p.SnappingEnabled();
         var changed = ImGui.Checkbox("Enable snapping", ref enabled);
-        HumanLookControls.Info("Snap gizmo movement and rotation to the selected increments. Hold Shift while dragging to temporarily disable snapping.");
+        HumanLookControls.Info("Snap gizmo movement and rotation. Hold Shift while dragging to bypass snapping. Ctrl + wheel uses the same steps even when snapping is off.");
+        using (var distance = ImRaii.Combo("Yalms", $"{p.Distance:g}"))
+            if (distance.Success)
+                foreach (var value in BuildingPreferences.Distances)
+                    if (ImGui.Selectable($"{value:g}", p.Distance == value))
+                    {
+                        p.Distance = value;
+                        changed = true;
+                    }
+        using (var angle = ImRaii.Combo("Degrees", $"{p.Degrees}"))
+            if (angle.Success)
+                foreach (var value in BuildingPreferences.Angles)
+                    if (ImGui.Selectable($"{value}", p.Degrees == value))
+                    {
+                        p.Degrees = value;
+                        changed = true;
+                    }
         using (ImRaii.Disabled(!enabled))
         {
-            using (var distance = ImRaii.Combo("Yalms", $"{p.Distance:g}"))
-                if (distance.Success)
-                    foreach (var value in BuildingPreferences.Distances)
-                        if (ImGui.Selectable($"{value:g}", p.Distance == value))
-                        {
-                            p.Distance = value;
-                            changed = true;
-                        }
-            using (var angle = ImRaii.Combo("Degrees", $"{p.Degrees}"))
-                if (angle.Success)
-                    foreach (var value in BuildingPreferences.Angles)
-                        if (ImGui.Selectable($"{value}", p.Degrees == value))
-                        {
-                            p.Degrees = value;
-                            changed = true;
-                        }
+            ImGui.TextUnformatted("Grid");
+            ImGui.SameLine();
             if (ImGui.RadioButton("Relative", !p.World))
             {
                 p.World = false;

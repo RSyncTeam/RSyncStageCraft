@@ -23,12 +23,22 @@ public sealed class BuildingPreferences
     // Use the original, unsnapped mouse transform on every frame. A stationary axis
     // must stay off-grid even when another axis is moving in world mode.
     public (Vector3 Position, Quaternion Rotation) Snap(Vector3 start, Quaternion facing,
-        Vector3 position, Quaternion rotation, bool bypass)
+        Vector3 position, Quaternion rotation, bool bypass, bool localAxes = false)
     {
         if (bypass || !SnappingEnabled())
             return (position, rotation);
         if (Distances.Contains(Distance))
-            position = new Vector3(Axis(start.X, position.X), Axis(start.Y, position.Y), Axis(start.Z, position.Z));
+        {
+            if (localAxes && !World)
+            {
+                var basis = Quaternion.CreateFromAxisAngle(Vector3.UnitY, FurnitureTransforms.Yaw(facing));
+                var delta = Vector3.Transform(position - start, Quaternion.Conjugate(basis));
+                var snapped = new Vector3(Axis(0, delta.X), Axis(0, delta.Y), Axis(0, delta.Z));
+                position = start + Vector3.Transform(snapped, basis);
+            }
+            else
+                position = new Vector3(Axis(start.X, position.X), Axis(start.Y, position.Y), Axis(start.Z, position.Z));
+        }
         if (Angles.Contains(Degrees))
         {
             var yaw = FurnitureTransforms.Yaw(facing);

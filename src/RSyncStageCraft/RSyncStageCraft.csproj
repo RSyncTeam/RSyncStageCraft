@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>1.0.2.0</Version>
+    <Version>1.0.3.0</Version>
     <Author>RSyncTeam</Author>
     <Name>RSyncStageCraft</Name>
     <Punchline>Build and share scenes with a friend.</Punchline>
     <Description>Place actors, arrange furniture and lights, and share looks in a scene that stays in sync across two players. Requires a compatible RSyncStageCraft server.</Description>
     <RepoUrl>https://github.com/RSyncTeam/RSyncStageCraft</RepoUrl>
-    <IconUrl>https://github.com/RSyncTeam/RSyncStageCraft/releases/download/v1.0.2.0/icon.png</IconUrl>
+    <IconUrl>https://github.com/RSyncTeam/RSyncStageCraft/releases/download/v1.0.3.0/icon.png</IconUrl>
     <Tags>sync;stagecraft;penumbra;glamourer;furnishing;networking</Tags>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>

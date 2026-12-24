@@ -18,6 +18,25 @@ public sealed class BuildingToolsTests
         { Location = Here, Intensity = 2, Range = 11, Color = new(.7f, .2f, .1f) };
 
     [Fact]
+    public void RelativeStepsFollowLocalYawWithoutRotatingTheWorldGrid()
+    {
+        var p = new BuildingPreferences { SnapPosition = true, Distance = 1f };
+        var start = new Vector3(1.1f, 2.125f, 3.1f);
+        var yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 4);
+        var forward = Vector3.Transform(Vector3.UnitZ, yaw);
+        var raw = start + forward * .6f;
+        var local = p.Snap(start, yaw, raw, yaw, false, localAxes: true);
+        Assert.InRange(Vector3.Distance(start + forward, local.Position), 0f, 0.00001f);
+        Assert.Equal(yaw, local.Rotation);
+        Assert.Equal(start, p.Snap(start, yaw, raw, yaw, false).Position);
+        Assert.Equal(raw, p.Snap(start, yaw, raw, yaw, true, localAxes: true).Position);
+        p.World = true;
+        Assert.Equal(new Vector3(2, start.Y, 4), p.Snap(start, yaw, raw, yaw, false, localAxes: true).Position);
+        p.SetSnapping(false);
+        Assert.Equal(raw, p.Snap(start, yaw, raw, yaw, false, localAxes: true).Position);
+    }
+
+    [Fact]
     public async Task DuplicateCreatesFreshRequestsPreservingAllProperties()
     {
         var sent = new List<CreateObjectRequest>();

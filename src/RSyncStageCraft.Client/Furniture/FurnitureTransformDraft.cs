@@ -206,10 +206,8 @@ public sealed class FurnitureTransformDraft
 }
 
 /// <summary>
-/// Increments of the scrub controls for the transform draft. Dragging moves
-/// one increment per pixel and each mouse-wheel notch one increment; holding
-/// Alt makes it ten times finer and Shift ten times coarser, the same for
-/// dragging and the wheel (RSC applies both itself, not ImGui's drag). These only change the local draft.
+/// Dragging uses a per-pixel increment with Alt for fine and Shift for coarse adjustments.
+/// Ctrl + wheel uses the configured building increment for each full notch.
 /// </summary>
 public static class FurnitureScrub
 {
