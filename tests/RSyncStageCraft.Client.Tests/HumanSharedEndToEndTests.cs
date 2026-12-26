@@ -75,6 +75,42 @@ public sealed class HumanSharedEndToEndTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task ActorStagingRechecksAuthorizationAndDoesNotPublishOrName(int interrupt)
+    {
+        var fixture=HumanCatalogueFixture.Create(swap:false);
+        folders.Add(fixture.Folder);
+        var store=new HumanCatalogueStore(fixture.Root);
+        var entry=store.FindEntry(HumanCatalogueFixture.Label,out _) ?? throw new InvalidOperationException();
+        var package=HumanSharedPackageBuilder.Build(entry,PlayerA,false,HumanCatalogueFixture.Versions,out var error);
+        Assert.True(package!=null,error);
+        var service=new FakeAppearanceService { AcceptHumanPackages=true };
+        using var owner=NewClient(service,PlayerA.Value);
+        var allowed=true;
+        long? estimate=null;
+        List<string> paths=[];
+        service.Intercept=(request,_) =>
+        {
+            if(paths.Count==0) Assert.False(request.Headers.Contains("X-RSC-Stage-Generation"));
+            else Assert.Equal("0123456789abcdef0123456789abcdef",Assert.Single(request.Headers.GetValues("X-RSC-Stage-Generation")));
+            paths.Add(request.RequestUri!.Query);
+            if (request.Method==HttpMethod.Put && interrupt==1) allowed=false;
+            return null;
+        };
+        var result=await HumanLookCatalogue.UploadAsync(package!,"Private name",PlayerA,store,owner.Cache,
+            owner.Transfer,default,p=> { estimate=p.EstimatedNewBytes; if (interrupt==2 && p.Stage==HumanLookUploadStage.Finishing) allowed=false; },
+            actorStage:true,authorized:_=>allowed);
+        Assert.Equal(package!.Manifest.Blobs.Sum(blob=>blob.Size),estimate);
+        Assert.Equal(interrupt==0, result.Status==HumanLookUploadStatus.Uploaded);
+        Assert.Equal(interrupt==0 ? 2 : 1,paths.Count(q=>q=="?actorStage=1"));
+        Assert.All(service.Requests,r=>Assert.True(r.Method is "POST" or "PUT"));
+        Assert.Equal(interrupt==1 ? 1 : package!.Manifest.Blobs.Count,service.Requests.Count(r=>r.Method=="PUT"));
+        Assert.Equal(0,owner.Cache.Usage.InUseEntries);
+    }
+
     [Fact]
     public async Task ASharedHumanIsPreparedIdenticallyByBothClientsMovedRemovedReleasedAndUnshared()
     {

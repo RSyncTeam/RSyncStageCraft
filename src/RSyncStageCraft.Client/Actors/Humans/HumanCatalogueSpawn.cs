@@ -700,7 +700,9 @@ public sealed class HumanCatalogueSpawnSession
         Current = null;
         var actorDeleted = baseline.Residue == atSpawn.Residue && baseline.UnconfirmedDeletions == atSpawn.Unconfirmed;
         var collectionRemoved = !penumbra.Holding && penumbra.Residue == atSpawn.CollectionResidue;
-        if (actorDeleted && collectionRemoved)
+        if (actorDeleted && collectionRemoved && baseline.ProviderCleanupFailed)
+            holds.Retain("provider cleanup was not confirmed");
+        else if (actorDeleted && collectionRemoved)
             holds.ReleaseConfirmed();
         else
             holds.Retain(!actorDeleted ? "the actor's deletion was not confirmed" : "the collection's removal was not confirmed");

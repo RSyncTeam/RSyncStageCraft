@@ -28,6 +28,13 @@ public sealed class Configuration : IPluginConfiguration
 
     /// <summary>Connect automatically when the plugin loads.</summary>
     public bool ConnectEnabled { get; set; }
+    public bool ConfirmLookReplacement { get; set; } = true;
+    public bool ConfirmPropDeletion { get; set; } = true;
+    public bool ShareBc7 { get; set; }
+    public string? LastMainTab { get; set; }
+    public HashSet<uint> FavoriteCreatures { get; set; } = [];
+    public int SceneSort { get; set; }
+    public int TransferWarningMb { get; set; } = 500;
 
     /// <summary>
     /// Settings, Storage, "Compress new files". Off by default (a missing

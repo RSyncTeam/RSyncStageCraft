@@ -13,17 +13,17 @@ namespace RSyncStageCraft.Tests;
 public sealed class Protocol8GoldenFixtureTests
 {
     [Fact]
-    public void TheCorpusCoversEveryMessageTypeTheHumanKindsAndSceneFormatThree()
+    public void TheCorpusCoversEveryMessageTypeTheHumanKindsAndSceneFormatFour()
     {
         var frames = Protocol8GoldenFixtures.Frames();
-        Assert.Equal(Enum.GetValues<ObjectProtocolMessageType>().Order(), frames.Select(frame => frame.Type).Concat(SceneProtocol9Tests.Frames().Select(f => f.Envelope.MessageType)).Distinct().Order());
+        Assert.Equal(Enum.GetValues<ObjectProtocolMessageType>().Order(), frames.Select(frame => frame.Type).Concat(SceneProtocol9Tests.Frames().Concat(LookWireTests.Frames()).Select(f => f.Envelope.MessageType)).Distinct().Order());
         Assert.Contains(frames, frame => frame.Payload is CreateObjectRequest { Payload: HumanActorCreatePayload });
         Assert.Contains(frames, frame => frame.Payload is UpdateObjectRequest { Patch: HumanTransformPatch });
         Assert.Contains(frames, frame => frame.Payload is UpdateObjectRequest { Patch: HumanDisplayPatch });
         Assert.Contains(frames, frame => frame.Payload is ObjectCreatedMessage { State: HumanActorState });
         Assert.Contains(frames, frame => frame.Payload is ObjectDeletedMessage { Tombstone.Kind: RscObjectKind.Human });
         Assert.Contains(frames, frame => frame.Payload is ObjectSnapshotMessage snapshot && snapshot.Objects.Any(state => state is HumanActorState));
-        Assert.Contains(frames, frame => frame.Payload is SceneReadCompletion { Document: { FormatVersion: 3 } document } &&
+        Assert.Contains(frames, frame => frame.Payload is SceneReadCompletion { Document: { FormatVersion: 4 } document } &&
             document.Objects.Any(record => record.Kind == RscObjectKind.Human));
         var visibilities = frames.SelectMany(frame => frame.Payload switch
         {
@@ -37,8 +37,8 @@ public sealed class Protocol8GoldenFixtureTests
             _ => Array.Empty<HumanWeaponVisibility>(),
         }).Distinct().Order();
         Assert.Equal(Enum.GetValues<HumanWeaponVisibility>().Order(), visibilities);
-        Assert.Equal(9, ProtocolConstants.CurrentVersion);
-        Assert.Equal(3, Core.Scenes.SceneFormat.CurrentVersion);
+        Assert.Equal(10, ProtocolConstants.CurrentVersion);
+        Assert.Equal(4, Core.Scenes.SceneFormat.CurrentVersion);
         Assert.Equal(3, AppearanceLimits.HumanPackageFormatVersion);
     }
 

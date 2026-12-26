@@ -84,7 +84,16 @@ public sealed class ServerConnectionService : IAsyncDisposable
     // Commands are accepted only while a session is synced.
     private bool acceptingCommands;
     private string sceneEndpoint = string.Empty;
+    private string approvedIdentity = string.Empty;
+    internal bool AllowsStage(long serial,RscUserId account,ServerConnectionSettings target)
+    {
+        var fingerprint = Identity(target);
+        lock (gate)
+            return acceptingCommands && serial == sessionSerial && account == selfUserId &&
+                approvedIdentity == fingerprint;
+    }
     public SceneOperations Scenes { get; }
+    public string? AppearanceRecoveryDirectory { get; init; }
 
     private SceneSession? CurrentSceneSession()
     {
@@ -250,6 +259,7 @@ public sealed class ServerConnectionService : IAsyncDisposable
         {
             if (!acceptingCommands || (expected.HasValue && CurrentSceneSession() != expected))
                 return Task.FromResult(new ServerCommandResult(ServerCommandStatus.NotConnected));
+            if (Scenes.Blocks(request)) return Task.FromResult(new ServerCommandResult(ServerCommandStatus.Busy));
             if (commands.Count >= options.MaximumPendingCommands)
                 return Task.FromResult(new ServerCommandResult(ServerCommandStatus.Busy));
             commands.Enqueue(pending);
@@ -586,8 +596,8 @@ public sealed class ServerConnectionService : IAsyncDisposable
         switch (status)
         {
             case ClientAuthenticationStatus.RemoteClosed when socket.CloseStatus == WebSocketCloseStatus.ProtocolError &&
-                socket.CloseStatusDescription == "Update RSyncStageCraft to Protocol 9.":
-                return Outcome.Refused("Update RSyncStageCraft to Protocol 9.");
+                socket.CloseStatusDescription == "Update RSyncStageCraft to Protocol 10.":
+                return Outcome.Refused("Update RSyncStageCraft to Protocol 10.");
             case ClientAuthenticationStatus.InvalidCredential:
                 return Outcome.Refused(ConnectionText.KeyNotValid);
             case ClientAuthenticationStatus.DependenciesUnavailable:
@@ -611,6 +621,8 @@ public sealed class ServerConnectionService : IAsyncDisposable
         if (loaded.Outcome is { } failed)
             return failed;
 
+        if (AppearanceRecoveryDirectory is { } root && SelfUserId is { } signedIn)
+            Scenes.RecoverLock(root,connected.Endpoint,signedIn);
         var cursor = loaded.Watermark;
         var nextDependencyCheck = time.GetUtcNow() + options.DependencyRecheckInterval;
         using var pumpStop = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -619,6 +631,7 @@ public sealed class ServerConnectionService : IAsyncDisposable
         {
             acceptingCommands = true;
             sceneEndpoint = connected.Endpoint;
+            approvedIdentity = connected.Identity;
             sessionSerial++;
         }
         try
@@ -813,7 +826,7 @@ public sealed class ServerConnectionService : IAsyncDisposable
                 next.Completion.TrySetResult(reply.Result switch
                 {
                     ServerCommandResult local => local,
-                    PreviewClearCompleted or RestoreStatusCompleted or SceneOperationCompleted =>
+                    PreviewClearCompleted or RestoreStatusCompleted or LookReply or SceneOperationCompleted =>
                         new(ServerCommandStatus.Completed) { SceneReply = reply.Result },
                     ObjectMutationCompletion completion => new(ServerCommandStatus.Completed, completion),
                     ObjectRequestRejected rejected => new(ServerCommandStatus.Rejected, RejectReason: rejected.Reason),

@@ -40,6 +40,12 @@ internal sealed class MainWindowNavigation
     /// <summary>The tab shown now (Scene here until another is shown).</summary>
     internal MainTab Current { get; private set; } = MainTab.SceneHere;
 
+    internal void Restore(string? name)
+    {
+        if(Enum.TryParse<MainTab>(name,out var tab) && Enum.IsDefined(tab) && tab.ToString()==name)
+            Request(tab);
+    }
+
     /// <summary>A tab the window must switch to on its next frame, if any.</summary>
     internal MainTab? Requested => requestedTab;
     internal bool HumanPlacement { get; set; } = true;
@@ -278,7 +284,8 @@ internal sealed class SceneFilter
         (row.PlacedBy == self) == (Choice == PlacedBy.Me);
 
     internal static bool Matches(SceneHereRow row, SceneSearch search) =>
-        search.Matches(row.Name, row.DisplayKind) || search.Matches(row.Kind);
+        search.Matches(row.Name, row.DisplayKind) || search.Matches(row.Kind) ||
+        row.State?.CustomName is { } custom && search.Matches(custom);
 
     internal void Reveal(SceneHereRow row, RscUserId? self, SceneSearch search)
     {
@@ -303,13 +310,15 @@ internal static class SceneHere
     internal const string HumanKind = "Human actor";
 
     /// <summary>The scene's shared humans (already the current scene's, in object order), after the other rows.</summary>
+    internal static string HumanLabel(HumanActorState human) => $"Human #{human.ObjectId.Value.ToString("N")[..6]}";
+
     internal static IReadOnlyList<SceneHereRow> HumanRows(
         IReadOnlyList<HumanActorState> humans,
         RscUserId? self,
-        Func<string, string> lookName) =>
+        Func<string, string>? lookName=null) =>
         humans
             .OrderBy(human => human.ObjectId.Value)
-            .Select(human => new SceneHereRow(human.ObjectId, lookName(human.AppearanceBundleId), HumanKind,
+            .Select(human => new SceneHereRow(human.ObjectId, lookName?.Invoke(human.AppearanceBundleId) ?? HumanLabel(human), HumanKind,
                 SceneOwnership.ForHuman(human, self), MainTab.Actors, human.OwnerId, human))
             .ToArray();
 

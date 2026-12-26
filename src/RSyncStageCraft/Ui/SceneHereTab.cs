@@ -66,8 +66,7 @@ internal sealed class SceneHereTab
                 connection.Service.OwnerDisplayName);
             rows = rows.Concat(SceneHere.HumanRows(
                 Core.Actors.Humans.HumanActorsHere.In(connection.Runtime.HumanActors.Read(), place),
-                connection.Service.SelfUserId,
-                connection.HumanLooks.NameOf)).ToArray();
+                connection.Service.SelfUserId)).ToArray();
             var (actorRows, _) = SceneHere.Split(rows);
             var combined = actorRows.Concat(furnishingRows);
             DrawFilter(combined);
@@ -129,6 +128,18 @@ internal sealed class SceneHereTab
                     filter.Choice = value;
             }
         }
+        if(actorSearch.Active || furnishingSearch.Active || filter.Choice!=PlacedBy.Everyone)
+        {
+            ImGui.SameLine();
+            if(ImGui.SmallButton("Clear filters"))
+            {
+                filter.Choice=PlacedBy.Everyone;
+                actorSearch.Clear();
+                furnishingSearch.Clear();
+                actorsFollow.Recheck();
+                furnishingsFollow.Recheck();
+            }
+        }
         if (before != filter.Choice)
         {
             actorsFollow.Recheck();
@@ -165,7 +176,7 @@ internal sealed class SceneHereTab
             ImGui.TextDisabled($"{rows.Count} shown");
         var player = pose();
         var order = follow == actorsFollow ? actorOrder : furnishingOrder;
-        rows = menu.Order(order, rows, player);
+        rows = menu.Order(order, rows, player, row=>row.State?.CustomName ?? row.Name);
         var pitch = Row + ImGui.GetStyle().ItemSpacing.Y;
         var height = Math.Min(rows.Count, ActorWindow.VisibleRows) * pitch + ImGui.GetStyle().WindowPadding.Y * 2;
         using var list = ImRaii.Child(listId, new Vector2(-1, height), true);

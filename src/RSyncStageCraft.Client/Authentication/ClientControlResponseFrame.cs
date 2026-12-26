@@ -50,6 +50,10 @@ internal sealed class ClientControlResponseFrame
                 preview.IsValid && preview.RequestId == envelope.MessageId:
                 frame = new(envelope, preview);
                 return true;
+            case LookReply look when envelope.MessageType == ObjectProtocolMessageType.LookCompleted &&
+                look.IsValid && look.RequestId == envelope.MessageId:
+                frame = new(envelope, look);
+                return true;
             case RestoreStatusCompleted status when envelope.MessageType == ObjectProtocolMessageType.RestoreStatusCompleted &&
                 status.IsValid && status.RequestId == envelope.MessageId:
                 frame = new(envelope, status);

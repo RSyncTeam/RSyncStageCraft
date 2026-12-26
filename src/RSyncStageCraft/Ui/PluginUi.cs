@@ -74,6 +74,7 @@ internal sealed class PluginUi : IDisposable
         // Every select goes through the coordinator, which routes by kind and clears the other gizmo.
         selection = new SelectionCoordinator(new ConnectionSelectionTargets(connection, location));
         navigation = new MainWindowNavigation(selection.Select);
+        navigation.Restore(connection.Configuration.LastMainTab);
         bool ProtectedPath(string path)
         {
             var storage = connection.Storage;
@@ -371,7 +372,7 @@ internal sealed class PluginUi : IDisposable
             this.appearances = appearances;
             this.tracker = tracker;
             storage = new StorageSection(folderPicker);
-            endpointDraft = connection.Configuration.ServerEndpoint;
+            endpointDraft = ServerConnectionSettings.DisplayAddress(connection.Configuration.ServerEndpoint);
             SizeConstraints = new WindowSizeConstraints
             {
                 MinimumSize = new Vector2(560, 600),
@@ -428,6 +429,22 @@ internal sealed class PluginUi : IDisposable
             var current = connection.Service.Status;
             var here = location();
             DrawStatusStrip(current, here);
+            if(connection.HumanAppearanceDebug is { Sharing:true } active && active.ActorNotice is { } notice)
+            {
+                ImGui.TextWrapped(notice);
+                if(active.CanCancelShare && ImGui.SmallButton("Cancel transfer")) active.CancelShare();
+                var queued=active.WaitingLabels;
+                if(queued.Length>0 && ImGui.TreeNode($"Queued ({queued.Length}/5)###queued-shares"))
+                {
+                    for(int i=0;i<queued.Length;i++)
+                    {
+                        if(ImGui.SmallButton($"Cancel##queue{i}")) { active.CancelWaiting(i); break; }
+                        ImGui.SameLine();
+                        ImGui.TextUnformatted(queued[i]);
+                    }
+                    ImGui.TreePop();
+                }
+            }
             DrawBanner(current, here?.Scene is not null);
             if (connection.Storage.RequiresAttention &&
                 (navigation.Current != MainTab.Settings || settingsSection != SettingsSection.Storage))
@@ -451,6 +468,8 @@ internal sealed class PluginUi : IDisposable
                 using var item = ImRaii.TabItem(label, flags);
                 if (!item.Success)
                     continue;
+                if (navigation.Requested is null && connection.Configuration.LastMainTab!=tab.ToString())
+                    connection.SaveScenePreferences(tab.ToString());
                 if (navigation.ObserveActive(tab))
                 {
                     if (tab == MainTab.Appearances)
@@ -555,6 +574,7 @@ internal sealed class PluginUi : IDisposable
         internal const string CopyDiagnosticIdNote =
             "Copies this load's diagnostic id, for a problem report. It names this plugin load only, not you or your PC.";
 
+        private string? warningDraft;
         private void DrawSettings()
         {
             foreach (var (label, section) in PluginNavigation.SettingsSections)
@@ -572,12 +592,32 @@ internal sealed class PluginUi : IDisposable
             {
                 case SettingsSection.Connection:
                     DrawServer();
+                    var confirmLook=connection.Configuration.ConfirmLookReplacement;
+                    if(ImGui.Checkbox("Confirm appearance changes",ref confirmLook))
+                        connection.SetConfirmLookReplacement(confirmLook);
+                    var confirmProps=connection.Configuration.ConfirmPropDeletion;
+                    if(ImGui.Checkbox("Confirm furnishing and light deletion",ref confirmProps))
+                        connection.SetConfirmPropDeletion(confirmProps);
                     break;
                 case SettingsSection.Storage:
-                    if (ImGui.Button("View server usage"))
+                    appearances.DrawUsageOnly();
+                    if(ImGui.TreeNode("Appearance transfers"))
                     {
-                        navigation.OpenSharedLooks = true;
-                        navigation.Request(MainTab.Appearances);
+                        var shareBc7=connection.Configuration.ShareBc7;
+                        if(ImGui.Checkbox("Convert eligible textures to BC7 when sharing",ref shareBc7))
+                            connection.SetShareBc7(shareBc7);
+                        HumanLookControls.Info("Lossy compression can reduce uploads and may change texture quality. Saved originals stay unchanged.");
+                        warningDraft??=connection.Configuration.TransferWarningMb.ToString();
+                        ImGui.SetNextItemWidth(UiText.Scaled(80));
+                        ImGui.InputText("Warn above (MB)",ref warningDraft,5);
+                        if(int.TryParse(warningDraft,out var limit) && limit is >=1 and <=10000)
+                        {
+                            if(limit!=connection.Configuration.TransferWarningMb && ImGui.Button("Apply warning limit"))
+                                connection.SetTransferWarning(limit);
+                        }
+                        else ImGui.TextWrapped("Enter 1 to 10000 MB.");
+                        ImGui.TextWrapped("Only new files count toward the warning. Uploads continue automatically.");
+                        ImGui.TreePop();
                     }
                     storage.Draw(connection);
                     break;

@@ -17,6 +17,26 @@ public sealed class HumanActorDesiredSetTests
             new Vector3State(x, 0, 0), 0, HumanWeaponVisibility.Hidden);
 
     [Fact]
+    public void LiveAndReplacementSnapshotAgreeAndOnlyNewMarkersChangeTheBundle()
+    {
+        var original = Human();
+        var changed = original with { Revision = new(2), AppearanceRevision = 2, AppearanceBundleId = new string('b',64) };
+        var live = new HumanActorDesiredSet();
+        var late = new HumanActorDesiredSet();
+        live.ApplySnapshot(SessionA,[original]);
+        Assert.Equal(HumanActorDesiredStatus.Accepted,live.Advance(SessionA,changed));
+        late.ApplySnapshot(SessionB,[changed]);
+        Assert.Equal(late.Read().Humans,live.Read().Humans);
+        foreach (var invalid in new[] {
+            original with { Revision = new(3) },
+            changed with { Revision = new(3), AppearanceRevision = 4 },
+            changed with { Revision = new(3), OwnerId = new("other"), AppearanceRevision = 3 },
+            changed with { Position = new(2,0,0) } })
+            Assert.Equal(HumanActorDesiredStatus.Invalid,live.Advance(SessionA,invalid));
+        Assert.Equal(HumanActorDesiredStatus.Accepted,live.Advance(SessionA,changed with { Revision = new(3), AppearanceRevision = 3 }));
+    }
+
+    [Fact]
     public void AdvanceAcceptsNewerRevisionsAndRefusesStaleOnesAndAnyBundleOrOwnerChange()
     {
         var set = new HumanActorDesiredSet();

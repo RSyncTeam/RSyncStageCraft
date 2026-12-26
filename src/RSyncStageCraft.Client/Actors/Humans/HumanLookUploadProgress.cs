@@ -33,6 +33,7 @@ public enum HumanLookUploadStage
 public sealed record HumanLookUploadProgress(
     HumanLookUploadStage Stage, int Total = 0, int Missing = -1, AppearanceUploadProgress? File = null, bool AlreadyPublished = false)
 {
+    public long? EstimatedNewBytes { get; init; }
     /// <summary>The current file's own fraction during U3 (wire bytes of its envelope), or null.</summary>
     public double? FileFraction => Stage == HumanLookUploadStage.UploadingFiles &&
         File is { Stage: AppearanceUploadFileStage.Sending or AppearanceUploadFileStage.WaitingForServer, TotalBytes: { } total } file && total > 0

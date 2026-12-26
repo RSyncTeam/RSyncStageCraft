@@ -47,8 +47,8 @@ public enum HumanWeaponVisibility
 
 /// <summary>
 /// Protocol 7: a shared human actor. It names one immutable appearance bundle
-/// by its id (the SHA-256 of the canonical manifest); the bundle id never
-/// changes after creation and has no patch path. It carries no label, name,
+/// by its id (the SHA-256 of the canonical manifest). Only an authorized
+/// replacement can change this binding. It carries no label, name,
 /// synthetic puppet name, object index, collection or receipt; every client
 /// derives those locally. Position and yaw only: no scale and no controls.
 /// Owner-only editing, as for every actor. Protocol 8 adds the required
@@ -65,10 +65,14 @@ public sealed record HumanActorState(
     HumanWeaponVisibility WeaponVisibility)
     : AuthoritativeObjectState(ObjectId, Revision, SceneId)
 {
+    // Zero is the initial appearance. On explicit replacement the authority
+    // stamps the resulting object revision, even for an identical bundle.
+    public long AppearanceRevision { get; init; }
+
     public override RscObjectKind Kind => RscObjectKind.Human;
 
     public override bool IsValid =>
-        CommonIsValid &&
+        CommonIsValid && AppearanceRevision >= 0 && AppearanceRevision <= Revision.Value &&
         OwnerId.IsValid &&
         HumanActorLimits.IsValidBundleId(AppearanceBundleId) &&
         ActorLimits.IsValidPosition(Position) &&

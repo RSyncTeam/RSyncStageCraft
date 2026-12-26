@@ -139,7 +139,7 @@ jobs:
         exit $code
 
     # Check the gate against its fixtures before reading the real logs and TRX files.
-    # Require the single accepted xUnit2029 and exactly three complete suites with the tracked
+    # Require zero warnings and exactly three complete suites with the tracked
     # totals and no skipped tests. Never upload the raw test results.
     - name: Gate the warnings and test results
       shell: pwsh
@@ -149,16 +149,10 @@ jobs:
       run: |
         $ErrorActionPreference = 'Stop'
         function Fail([string] $message) { Write-Host "::error title=Gate $($env:CONFIGURATION)::$message"; exit 1 }
-        $accepted = '(?i)^(?:.*[\\/])?tests[\\/]RSyncStageCraft\.Plugin\.Tests[\\/]ReleaseDebugSeparationTests\.cs\(108,9\): warning xUnit2029: '
         $anyWarning = '(?i)(^|[\s:])warning(\s+[A-Za-z]+[0-9]+)?\s*:'
         function Get-WarningProblem([string[]] $lines) {
           $found = @($lines | Where-Object { $_ -match $anyWarning } | ForEach-Object { ($_ -replace '\s+\[[^\]]*\]\s*$', '').Trim() } | Sort-Object -Unique)
-          foreach ($line in $found) {
-            if ($line -notmatch $accepted) {
-              $code = if ($line -match '(?i)warning\s+([A-Za-z]+[0-9]+)') { $Matches[1] } else { 'without a code' }
-              $leaf = if ($line -match '([^\\/]+)\(\d+,\d+\)') { $Matches[1] } else { 'no file' }
-              return "unexpected warning $code ($leaf)" } }
-          if ($found.Count -ne 1) { return "the accepted xUnit2029 warning was found $($found.Count) time(s) (distinct)" }
+          if ($found.Count -ne 0) { return "unexpected build warnings ($($found.Count))" }
           return $null }
         function Get-TrxProblem([string] $directory, [hashtable] $expected) {
           $files = @(Get-ChildItem -LiteralPath $directory -Filter *.trx -Recurse -File)
@@ -285,17 +279,15 @@ jobs:
         foreach ($case in $cases.Keys) {
           $expectedHere = if ($case -eq 'a wrong total') { $wrong } else { $small }
           if ($null -eq (Get-TrxProblem $cases[$case] $expectedHere)) { Fail "the TRX gate accepts $case" } }
-        $okLog = @('D:\a\r\r\source\tests\RSyncStageCraft.Plugin.Tests\ReleaseDebugSeparationTests.cs(108,9): warning xUnit2029: Do not use Assert.Empty to check if a value does not exist in a collection. [D:\a\r\r\source\tests\RSyncStageCraft.Plugin.Tests\RSyncStageCraft.Plugin.Tests.csproj]',
-          '    D:\a\r\r\source\tests\RSyncStageCraft.Plugin.Tests\ReleaseDebugSeparationTests.cs(108,9): warning xUnit2029: Do not use Assert.Empty to check if a value does not exist in a collection. [D:\a\r\r\source\tests\RSyncStageCraft.Plugin.Tests\RSyncStageCraft.Plugin.Tests.csproj]',
-          '    1 Warning(s)', '    0 Error(s)')
+        $okLog = @('    0 Warning(s)', '    0 Error(s)')
         if ($null -ne (Get-WarningProblem $okLog)) { Fail "the warning gate refuses its passing fixture: $(Get-WarningProblem $okLog)" }
         $badLogs = [ordered]@{
           'a compiler warning' = $okLog + 'D:\a\r\r\source\tests\RSyncStageCraft.Client.Tests\StorageR6Tests.cs(10,5): warning CS8602: Dereference of a possibly null reference. [x.csproj]'
           'another xUnit warning' = $okLog + 'D:\a\r\r\source\tests\RSyncStageCraft.Client.Tests\StorageR6Tests.cs(12,9): warning xUnit2013: Do not use equality check. [x.csproj]'
-          'the accepted code elsewhere' = $okLog + 'D:\a\r\r\source\tests\RSyncStageCraft.Plugin.Tests\ReleaseDebugSeparationTests.cs(200,9): warning xUnit2029: Do not use Assert.Empty. [x.csproj]'
+          'the former code elsewhere' = $okLog + 'D:\a\r\r\source\tests\RSyncStageCraft.Plugin.Tests\ReleaseDebugSeparationTests.cs(200,9): warning xUnit2029: Do not use Assert.Empty. [x.csproj]'
           'a tool warning' = $okLog + 'C:\Program Files\dotnet\sdk\10.0.404\Microsoft.Common.CurrentVersion.targets(2413,5): warning MSB3277: Found conflicts. [x.csproj]'
           'a warning without a code' = $okLog + 'CSC : warning : something'
-          'no accepted warning' = @('    0 Warning(s)', '    0 Error(s)') }
+          'former exception' = @('tests\RSyncStageCraft.Plugin.Tests\ReleaseDebugSeparationTests.cs(108,9): warning xUnit2029: formerly accepted') }
         foreach ($case in $badLogs.Keys) { if ($null -eq (Get-WarningProblem $badLogs[$case])) { Fail "the warning gate accepts $case" } }
         $totalsGood = '{ "format": "rsc-test-totals 1", "Release": { "RSyncStageCraft.Client.Tests": 3, "RSyncStageCraft.Protocol.Tests": 2, "RSyncStageCraft.Plugin.Tests": 2 }, "Debug": { "RSyncStageCraft.Client.Tests": 3, "RSyncStageCraft.Protocol.Tests": 2, "RSyncStageCraft.Plugin.Tests": 4 } }'
         $totalsCases = [ordered]@{
@@ -340,7 +332,7 @@ jobs:
         if (-not (Test-Path -LiteralPath $env:BUILD_LOG)) { Fail 'the build output was not kept' }
         $problem = Get-WarningProblem @(Get-Content -LiteralPath $env:BUILD_LOG)
         if ($null -ne $problem) { Fail "warnings: $problem" }
-        Write-Host "::notice title=Gate warnings $($env:CONFIGURATION)::only the accepted xUnit2029 at ReleaseDebugSeparationTests.cs(108,9)"
+        Write-Host "::notice title=Gate warnings $($env:CONFIGURATION)::zero warnings"
         $expected = Read-ExpectedTotals (Join-Path (Get-Location) '.github/test-totals.json') $env:CONFIGURATION
         if ($expected -isnot [hashtable]) { Fail "expected totals: $expected" }
         $problem = Get-TrxProblem (Join-Path (Get-Location) 'TestResults') $expected
@@ -532,8 +524,8 @@ jobs:
       run: |
         $ErrorActionPreference = 'Stop'
         $repo = 'https://github.com/RSyncTeam/RSyncStageCraft'
-        $version = '1.0.3.0'
-        $iconUrl = 'https://github.com/RSyncTeam/RSyncStageCraft/releases/download/v1.0.3.0/icon.png'
+        $version = '2.0.0.0'
+        $iconUrl = 'https://github.com/RSyncTeam/RSyncStageCraft/releases/download/v2.0.0.0/icon.png'
         if ($env:EVENT_SHA -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing event commit' }
         $files = @('Glamourer.Api.dll','Penumbra.Api.dll','RSyncStageCraft.dll','RSyncStageCraft.pdb',
           'RSyncStageCraft.Client.dll','RSyncStageCraft.Client.pdb','RSyncStageCraft.Protocol.dll',

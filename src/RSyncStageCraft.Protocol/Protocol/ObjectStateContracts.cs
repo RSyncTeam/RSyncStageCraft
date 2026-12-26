@@ -106,7 +106,10 @@ public abstract record AuthoritativeObjectState(
     /// </summary>
     public SceneLocation? Location { get; init; }
 
+    public string? CustomName { get; init; }
+
     protected bool CommonIsValid =>
+        ObjectNamePatch.ValidName(CustomName) &&
         ObjectId.IsValid &&
         Revision.IsValid &&
         (SceneId is null || SceneId.Value.IsValid) &&

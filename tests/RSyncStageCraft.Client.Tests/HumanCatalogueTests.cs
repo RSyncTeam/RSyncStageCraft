@@ -970,6 +970,145 @@ public sealed class HumanCatalogueTests : IDisposable
             HumanCatalogueCapture.CaptureAsync("Rsc One", store, Reads(read), () => Now, CancellationToken.None, withProfile: true, currentProfile: true));
     }
 
+    [Fact]
+    public async Task LibraryDoesNotSilentlySavePartialRedirects()
+    {
+        Directory.CreateDirectory(catalogue);
+        var outside = Path.Combine(root,"outside.mdl");
+        File.WriteAllBytes(outside,Bytes(100));
+        var read = Read(Local(Write("top.mdl",Bytes(400)),Model),
+            Local(outside,"chara/equipment/e0002/model/c1801e0002_top.mdl"))
+            with { ProfileAbsent=HumanCatalogueProfileReader.NoActiveProfile };
+        var library = new AppearanceLibrary(catalogue);
+        await Assert.ThrowsAsync<InvalidDataException>(()=>library.SaveAsync("A","","",Reads(read,read),default));
+        Assert.Empty(library.Looks);
+        Assert.Empty(Directory.EnumerateFiles(Path.Combine(catalogue,"library-v2","blobs")));
+    }
+
+    [Fact]
+    public async Task StockCaptureRequiresAnObservedModelAndNoRedirects()
+    {
+        var read=Read(Vanilla(Model)) with
+            { ProfileAbsent=HumanCatalogueProfileReader.NoActiveProfile,CapturedJob=19 };
+        var library=new AppearanceLibrary(catalogue);
+        await using var snapshot=await library.CaptureForActorAsync(Reads(read,read),default);
+        Assert.Empty(snapshot.Entry.Blobs);
+        Assert.Empty(snapshot.Entry.Paths);
+        Assert.NotEmpty(HumanCatalogueEntryCodec.Serialize(snapshot.Entry));
+        var (plan,_)=await HumanCataloguePlanner.PlanAsync(Read(Vanilla("chara/test.tex")),default);
+        Assert.Null(plan);
+    }
+
+    [Fact]
+    public async Task DirectActorCaptureIsVerifiedWithoutCreatingALibraryRow()
+    {
+        var read=Read(Local(Write("top.mdl",Bytes(400)),Model)) with
+            { ProfileAbsent=HumanCatalogueProfileReader.NoActiveProfile,CapturedJob=19 };
+        var library=new AppearanceLibrary(catalogue);
+        await using var snapshot=await library.CaptureForActorAsync(Reads(read,read),default);
+        Assert.Empty(library.Looks);
+        Assert.Empty(new AppearanceLibrary(catalogue).Looks);
+        Assert.NotEmpty(snapshot.Entry.Blobs);
+        var original=snapshot.Entry;
+        var digest=ContentHash.Of(HumanCatalogueEntryCodec.Serialize(original));
+        var replacement=Bytes(456);
+        var blob=new AppearanceBlobRef(ContentHash.Of(replacement),replacement.Length);
+        var converted=AppearanceLibrary.ForTransfer(original,new HumanCataloguePlan(
+            original.Paths.Select(path=>path with {Blob=blob.Hash.Value}).ToArray(),
+            [(blob,"private-temporary-file")],original.Skeleton,original.Counts with {Bytes=replacement.Length}));
+        Assert.Equal(blob.Hash.Value,Assert.Single(converted.Blobs).Hash);
+        Assert.NotEqual(Assert.Single(original.Blobs).Hash,blob.Hash.Value);
+        Assert.Equal(digest,ContentHash.Of(HumanCatalogueEntryCodec.Serialize(original)));
+        var package=HumanSharedPackageBuilder.Build(snapshot.Entry,new("alice"),false,Versions,out var error);
+        Assert.True(package!=null,error);
+        Assert.Equal(original.EntryId,snapshot.Store.FindEntry(original.Label,out _)?.EntryId);
+        var saved=await library.SaveAsync("shared asset","", "",Reads(read,read),default);
+        await snapshot.DisposeAsync();
+        Assert.Null(snapshot.Store.FindEntry(original.Label,out _));
+        await using var held=await library.AcquireAsync(saved,default);
+        Assert.Equal(original.Blobs.Single().Hash,held.Entry.Blobs.Single().Hash);
+    }
+
+    [Fact]
+    public async Task LibraryReopensIndependentlyOfModChangesAndProtectsUsedRevisions()
+    {
+        var legacy = new HumanCatalogueStore(catalogue);
+        var read = Read(Local(Write("top.mdl",Bytes(400)),Model)) with { ProfileAbsent=HumanCatalogueProfileReader.NoActiveProfile,CapturedJob=19 };
+        var library = new AppearanceLibrary(catalogue);
+        var saved = await library.SaveAsync("Merchant","RP/Shop","private note",Reads(read,read),default);
+        Assert.Equal(19u,saved.Job);
+        Assert.Empty(legacy.List().Entries);
+        File.WriteAllBytes(Path.Combine(mods,"top.mdl"),[1,2,3]);
+        var reopened = new AppearanceLibrary(catalogue);
+        Assert.Equal(saved,Assert.Single(reopened.Looks));
+        using(var held = await reopened.AcquireAsync(saved,default))
+        {
+            var package = HumanSharedPackageBuilder.Build(held.Entry,new("alice"),false,Versions,out var error);
+            Assert.True(package != null,error);
+            Assert.DoesNotContain("private note",Encoding.UTF8.GetString(HumanCatalogueEntryCodec.Serialize(held.Entry)));
+            await Assert.ThrowsAsync<InvalidOperationException>(()=>reopened.RemoveConfirmedAsync(saved,default));
+            await Assert.ThrowsAsync<InvalidOperationException>(()=>reopened.SaveAsync("Merchant","RP/Shop","",Reads(read,read),default,saved));
+        }
+        await reopened.EditAsync(saved,"Merchant","RP","",true,default,duplicate:true);
+        await reopened.RemoveConfirmedAsync(saved,default);
+        var finalCopy=Assert.Single(reopened.Looks);
+        using (var other = await reopened.AcquireAsync(finalCopy,default))
+            Assert.Equal(saved.Revision.ToString("N"),other.Entry.Label);
+        await reopened.RemoveConfirmedAsync(finalCopy,default);
+        var disk=new HumanCatalogueStore(Path.Combine(catalogue,"library-v2"),HumanCatalogueStore.DefaultLimitBytes,removeLeftovers:false);
+        Assert.Null(disk.FindEntry(saved.Revision.ToString("N"),out _));
+    }
+
+    [Fact]
+    public async Task CopyNamesAreIndependentAndBounded()
+    {
+        Directory.CreateDirectory(catalogue);
+        var read=FullRead() with { ProfileAbsent=HumanCatalogueProfileReader.NoActiveProfile,CapturedJob=19 };
+        var library=new AppearanceLibrary(catalogue);
+        var a=await library.SaveAsync("Demo A","Testing","",Reads(read,read),default);
+        Assert.True(AppearanceLibrary.NameTaken(library.Looks," demo a ","testing"));
+        Assert.False(AppearanceLibrary.NameTaken(library.Looks,"Demo A","Other"));
+        Assert.False(AppearanceLibrary.NameTaken(library.Looks,"Demo A","Testing",a.Id));
+        var b=await library.EditAsync(a,AppearanceLibrary.CopyName(library.Looks,a.Name,a.Folder),a.Folder,"",false,default,true);
+        Assert.Equal("Demo A (Copy)",b.Name);
+        Assert.NotEqual(a.Id,b.Id);
+        Assert.Equal(a.Digest,b.Digest);
+        Assert.Equal("Demo A (Copy 2)",AppearanceLibrary.CopyName(library.Looks,a.Name,"testing"));
+        Assert.Equal(new string('x',56)+" (Copy)",AppearanceLibrary.CopyName([],new string('x',56)+char.ConvertFromUtf32(0x1F310)+"abc",""));
+        Assert.Contains(a,new AppearanceLibrary(catalogue).Looks);
+        var stale=library.Looks.ToArray();
+        var root=await library.EditAsync(a,a.Name,"","",true,default,true);
+        var nested=await library.EditAsync(a,a.Name,a.Folder+"/Sub","",true,default,true);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>library.RemoveFolderAsync(a,stale,default));
+        await library.RemoveFolderAsync(a,library.Looks.ToArray(),default);
+        var restored=new AppearanceLibrary(catalogue).Looks;
+        Assert.Contains(root,restored);
+        Assert.All(restored,x=>Assert.Equal("",x.Folder));
+        Assert.Equal("Demo A (2)",restored.Single(x=>x.Id==a.Id).Name);
+        Assert.Equal(nested with {Folder="",Name="Demo A (3)"},restored.Single(x=>x.Id==nested.Id));
+    }
+
+    [Fact]
+    public async Task LibraryRejectsStaleSelectionsFailedCapturesAndFolderConflicts()
+    {
+        Directory.CreateDirectory(catalogue);
+        var read = FullRead() with { ProfileAbsent=HumanCatalogueProfileReader.NoActiveProfile,CapturedJob=19 };
+        var library = new AppearanceLibrary(catalogue);
+        var saved = await library.SaveAsync("Merchant","RP","",Reads(read,read),default);
+        await Assert.ThrowsAsync<InvalidDataException>(()=>library.SaveAsync("merchant","rp","",Reads(read,read),default));
+        await Assert.ThrowsAsync<InvalidDataException>(()=>library.SaveAsync("Merchant","../RP","",Reads(read,read),default));
+        await Assert.ThrowsAsync<InvalidDataException>(()=>library.SaveAsync("Merchant","RP","",Reads(read,read with { CapturedJob=21 }),default,saved));
+        Assert.Equal(saved,Assert.Single(new AppearanceLibrary(catalogue).Looks));
+        var next = await library.SaveAsync("Merchant","RP","",Reads(read,read),default,saved);
+        Assert.Equal(saved.Id,next.Id);
+        Assert.NotEqual(saved.Revision,next.Revision);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>library.AcquireAsync(saved,default));
+        Assert.Equal(next,Assert.Single(new AppearanceLibrary(catalogue).Looks));
+        using var retained = await library.AcquireAsync(next,default);
+        Assert.Null(HumanSharedPackageBuilder.Build(retained.Entry,new("alice"),false,Versions,out var reason));
+        Assert.Contains("swap",reason);
+    }
+
     private async Task<(HumanCatalogueStore Store, HumanCatalogueEntry One, HumanCatalogueEntry Two)> TwoLooksSharingFiles()
     {
         var store = new HumanCatalogueStore(catalogue);

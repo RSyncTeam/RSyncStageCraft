@@ -6,7 +6,7 @@ namespace RSyncStageCraft.Core.Connection;
 internal readonly record struct SceneSession(long Serial, string Endpoint, RscUserId Account);
 
 /// <summary>Only a correlated event batch advances applied state. These results describe server decisions.</summary>
-public sealed class SceneOperations
+public sealed partial class SceneOperations
 {
     private readonly Func<SceneSession?> current;
     private readonly Func<SceneSession, object, Guid, CancellationToken, Task<ServerCommandResult>> send;

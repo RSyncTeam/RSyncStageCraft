@@ -32,6 +32,36 @@ public sealed class AppearanceClientTests : IDisposable
     }
 
     [Theory]
+    [InlineData("wss://RSC.example.test")]
+    [InlineData("wss://rsc.example.test:443/")]
+    [InlineData("wss://rsc.example.test/rsc/v1/control/")]
+    public void EquivalentSettingsShareConnectionAndTransferIdentity(string address)
+    {
+        var settings = new ServerConnectionSettings(address, "", true);
+        Assert.Equal("wss://rsc.example.test/rsc/v1/control", settings.Endpoint);
+        Assert.Equal("wss://rsc.example.test", ServerConnectionSettings.DisplayAddress(address));
+        Assert.Equal(AppearanceEndpoint.TryDerive(settings.Endpoint), AppearanceEndpoint.TryDerive(address));
+        Assert.NotEqual(settings.Endpoint, new ServerConnectionSettings("wss://rsc.example.test:9443", "", true).Endpoint);
+    }
+
+    [Theory]
+    [InlineData("ws://127.1")]
+    [InlineData("wss://example.test:")]
+    [InlineData("wss://example.test:0")]
+    [InlineData("wss://example.test//")]
+    [InlineData("wss://example.test/../")]
+    [InlineData("wss://example.test/api")]
+    [InlineData("wss://example.test?")]
+    [InlineData("wss://example.test#")]
+    [InlineData("wss://example.test\n")]
+    public void InvalidSettingsCannotReachEitherTransport(string address)
+    {
+        Assert.False(ServerConnectionSettings.TryParseEndpoint(address, out var uri, out _));
+        Assert.Null(uri);
+        Assert.Null(AppearanceEndpoint.TryDerive(address));
+    }
+
+    [Theory]
     [InlineData("wss://rsc.example.test/rsc/v1/control", "https://rsc.example.test/rsc/v1/appearance/")]
     [InlineData("wss://rsc.example.test/rsc/v1/control/", "https://rsc.example.test/rsc/v1/appearance/")]
     [InlineData("  wss://rsc.example.test/rsc/v1/control  ", "https://rsc.example.test/rsc/v1/appearance/")]
@@ -52,7 +82,7 @@ public sealed class AppearanceClientTests : IDisposable
     [InlineData("wss://user@rsc.example.test/rsc/v1/control", null)]
     [InlineData("wss://user:secret@rsc.example.test/rsc/v1/control", null)]
     [InlineData("wss://@rsc.example.test/rsc/v1/control", null)]
-    // Anything but the canonical path, with at most one trailing slash.
+    // Accept only root and canonical paths, with at most one trailing slash.
     [InlineData("wss://rsc.example.test/rsc/v1/control//", null)]
     [InlineData("wss://rsc.example.test/prefix/rsc/v1/control", null)]
     [InlineData("wss://rsc.example.test/rsc/v1/./control", null)]
@@ -60,8 +90,8 @@ public sealed class AppearanceClientTests : IDisposable
     [InlineData("wss://rsc.example.test/RSC/v1/control", null)]
     [InlineData("wss://rsc.example.test/rsc/v1/contro%6C", null)]
     [InlineData("wss://rsc.example.test/rsc/v1/control/extra", null)]
-    [InlineData("wss://rsc.example.test/", null)]
-    [InlineData("wss://rsc.example.test", null)]
+    [InlineData("wss://rsc.example.test/", "https://rsc.example.test/rsc/v1/appearance/")]
+    [InlineData("wss://rsc.example.test", "https://rsc.example.test/rsc/v1/appearance/")]
     // Other schemes and non-addresses.
     [InlineData("https://rsc.example.test/rsc/v1/control", null)]
     [InlineData("http://127.0.0.1/rsc/v1/control", null)]

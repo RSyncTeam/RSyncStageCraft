@@ -1,5 +1,36 @@
 namespace RSyncStageCraft.Core.Protocol;
 
+public sealed record ObjectNamePatch(RscObjectKind TargetKind, string? Name) : ObjectPatch
+{
+    public override RscObjectKind Kind => TargetKind;
+    public override bool IsValid => Enum.IsDefined(TargetKind) && ValidName(Name);
+
+    // Null restores the catalog label. Never allow UI IDs or invisible direction controls.
+    public static bool ValidName(string? value)
+    {
+        if (value is null) return true;
+        if (value.Length is 0 or > 96 || value.Trim() != value || value.Contains("##")) return false;
+        var count = 0;
+        foreach (var rune in value.EnumerateRunes())
+        {
+            if (++count > 48 || rune.Value == 0xfffd ||
+                System.Text.Rune.GetUnicodeCategory(rune) is System.Globalization.UnicodeCategory.Control
+                    or System.Globalization.UnicodeCategory.Format or System.Globalization.UnicodeCategory.LineSeparator
+                    or System.Globalization.UnicodeCategory.ParagraphSeparator) return false;
+        }
+        return true;
+    }
+
+    public static bool OwnedBy(AuthoritativeObjectState state, RscUserId? user) => state switch
+    {
+        ActorState a => a.OwnerId == user,
+        HumanActorState h => h.OwnerId == user,
+        FurnitureState f => f.CreatorId == user,
+        LightState l => l.CreatorId == user,
+        _ => false,
+    };
+}
+
 public abstract record ObjectPatch
 {
     public abstract RscObjectKind Kind { get; }

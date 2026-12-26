@@ -189,6 +189,38 @@ public sealed class HumanActorBaselineTests
         Assert.True(baseline.Spawn());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void UnavailableManagerOrReusedSlotCannotConfirmRelease(bool reuse)
+    {
+        var baseline = Baseline();
+        Assert.True(baseline.Spawn());
+        Run(baseline, 4);
+        scene.AfterDeletion = () =>
+        {
+            if (reuse) scene.Readback = 0x7788;
+            else scene.IsAvailable = false;
+        };
+        Assert.False(baseline.Remove());
+        Assert.Equal(1, baseline.UnconfirmedDeletions);
+        Assert.NotNull(baseline.Stop);
+        Assert.False(baseline.Spawn());
+        Assert.Single(scene.Calls, call => call == "delete 200");
+    }
+
+    [Fact]
+    public void SlotReusedDuringUndrawIsNeverDeleted()
+    {
+        var baseline = Baseline();
+        Assert.True(baseline.Spawn());
+        Run(baseline,4);
+        scene.AfterUndraw = () => scene.Replace(200);
+        Assert.False(baseline.Remove());
+        Assert.DoesNotContain("delete 200", scene.Calls);
+        Assert.Equal(1,baseline.Residue);
+    }
+
     [Fact]
     public void AnActorThatChangesHandsIsForgottenAndNeverTouched()
     {
@@ -324,7 +356,10 @@ internal sealed class FakeHumanActorScene : IHumanActorBackend
     /// <summary>Ready-to-draw reads before the first true one.</summary>
     public int ReadyAfter { get; set; }
 
-    public bool IsAvailable => true;
+    public bool IsAvailable { get; set; } = true;
+    public Action? AfterUndraw { get; set; }
+    public Action? AfterDeletion { get; set; }
+    public nint? Readback { get; set; }
     public nint LocalPlayer => table[0].Address;
     public int ObjectTableLength => 449;
 
@@ -369,7 +404,7 @@ internal sealed class FakeHumanActorScene : IHumanActorBackend
 
     public nint ComEntry(int comIndex) => comIndex is >= 0 and < ActorSlotRange.ComSlotCount ? com[comIndex] : 0;
 
-    public nint ComObjectByIndex(int comIndex) => ComEntry(comIndex);
+    public nint ComObjectByIndex(int comIndex) => Readback ?? ComEntry(comIndex);
 
     public int ComIndexOf(nint address) => address == 0 ? -1 : Array.IndexOf(com, address);
 
@@ -508,6 +543,7 @@ internal sealed class FakeHumanActorScene : IHumanActorBackend
         var obj = byAddress[actor];
         Calls.Add($"draw off {obj.GlobalIndex}");
         obj.DrawEnabled = false;
+        AfterUndraw?.Invoke();
     }
 
     public void DeleteComObject(int comIndex)
@@ -518,6 +554,7 @@ internal sealed class FakeHumanActorScene : IHumanActorBackend
         com[comIndex] = 0;
         byAddress.Remove(address);
         table.Remove(obj.GlobalIndex);
+        AfterDeletion?.Invoke();
     }
 
     internal sealed class Obj(nint address, int globalIndex)

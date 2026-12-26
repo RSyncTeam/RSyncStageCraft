@@ -36,7 +36,7 @@ public sealed class Protocol8GoldenFixtures
 
     /// <summary>The corpus size: 21 frames and one manifest valid, 29 single-change variants malformed. The private Core's check requires the same.</summary>
     public const int ValidCount = 22;
-    public const int MalformedCount = 30;
+    public const int MalformedCount = 31;
 
     private static readonly RscUserId PlayerA = new("player-a");
     private static readonly RscSceneId Scene = new(Fixed(1));
@@ -165,11 +165,13 @@ public sealed class Protocol8GoldenFixtures
         Mutate("human-tombstone-unknown-kind", "object-deleted-human", root => Set(root, "kind", "Humanoid"));
         Mutate("envelope-protocol-7", "object-created-human", root => Set(root, "protocolVersion", 7));
         Mutate("envelope-protocol-8", "object-created-human", root => Set(root, "protocolVersion", 8));
-        Mutate("envelope-protocol-10", "object-created-human", root => Set(root, "protocolVersion", 10));
+        Mutate("envelope-protocol-9", "object-created-human", root => Set(root, "protocolVersion", 9));
+        Mutate("envelope-protocol-11", "object-created-human", root => Set(root, "protocolVersion", 11));
         Mutate("scene-format-1-with-human", "scene-read-completed-format-3-human", root => Set(root, "formatVersion", 1));
         // On the wire a document is always the current format; the server's file reader holds older files as format 3.
         Mutate("scene-format-2", "scene-read-completed-format-3-human", root => Set(root, "formatVersion", 2));
-        Mutate("scene-format-4", "scene-read-completed-format-3-human", root => Set(root, "formatVersion", 4));
+        // Keep fixture filenames stable across the format change. Future version is now 5.
+        Mutate("scene-format-4", "scene-read-completed-format-3-human", root => Set(root, "formatVersion", 5));
         Mutate("human-weapon-visibility-missing", "object-created-human", root => Remove(root, "weaponVisibility"));
         Mutate("human-weapon-visibility-integer", "object-created-human", root => Set(root, "weaponVisibility", 2));
         Mutate("human-weapon-visibility-unknown", "object-created-human", root => Set(root, "weaponVisibility", "sheathed"));
@@ -213,7 +215,7 @@ public sealed class Protocol8GoldenFixtures
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "RSyncStageCraft-Client.slnx")))
             directory = directory.Parent;
         var root = directory?.FullName ?? throw new InvalidOperationException("Repository root not found.");
-        return Path.Combine(root, "tests", "RSyncStageCraft.Protocol.Tests", "Fixtures", "protocol-9");
+        return Path.Combine(root, "tests", "RSyncStageCraft.Protocol.Tests", "Fixtures", "protocol-10");
     }
 
     private static JsonObject? Holder(JsonNode node, string member)

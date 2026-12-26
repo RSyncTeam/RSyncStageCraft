@@ -2058,6 +2058,21 @@ public sealed class HumanCatalogueSpawnTests : IDisposable
     }
 
     [Fact]
+    public void FailedProviderCleanupRetainsFilesEvenWhenTheActorIsGone()
+    {
+        var (spawn, holds, ready, _) = Session();
+        var baseline = BaselineOf(spawn);
+        Assert.True(spawn.Start(ready, Plan()));
+        Tick(baseline, spawn, 100);
+        Assert.Equal(HumanActorPhase.Visible, baseline.Phase);
+        glamourer.Throws.Add("revert");
+        Assert.True(baseline.Remove());
+        Assert.True(baseline.ProviderCleanupFailed);
+        spawn.Settle();
+        Assert.Equal(ready.Holds.Count, holds.Retained);
+    }
+
+    [Fact]
     public void ACleanRemovalReleasesTheHoldsLastAfterBothConfirmations()
     {
         var (spawn, holds, ready, journal) = Session();

@@ -29,6 +29,8 @@ public enum ObjectProtocolMessageType
     RestoreStatusCompleted,
     SceneOperationCompleted,
     SceneTransaction,
+    ChangeLook,
+    LookCompleted,
 }
 
 public readonly record struct SessionMessageEnvelope(
@@ -70,7 +72,10 @@ public abstract record ObjectCreatePayload(RscSceneId? SceneId, SceneLocation? L
 
     // Fail closed (protocol 3): every create names its scene and carries the
     // complete location it was placed at. An object can never be unlocated.
+    public string? CustomName { get; init; }
+
     protected bool SceneIsValid =>
+        ObjectNamePatch.ValidName(CustomName) &&
         SceneId is { IsValid: true } &&
         Location is { IsValid: true };
 }
@@ -88,10 +93,14 @@ public sealed record ActorCreatePayload(
     SceneLocation? Location = null)
     : ObjectCreatePayload(SceneId, Location)
 {
+    public RscObjectId? CopyFrom { get; init; }
+    public ObjectRevision? CopyRevision { get; init; }
     public override RscObjectKind Kind => RscObjectKind.Actor;
 
     public override bool IsValid =>
         SceneIsValid &&
+        (CopyFrom == null && CopyRevision == null ||
+            CopyFrom is { IsValid:true } && CopyRevision is { IsValid:true }) &&
         BNpcBaseId > 0 &&
         ActorLimits.IsValidPosition(Position) &&
         ActorLimits.IsValidYaw(Yaw) &&

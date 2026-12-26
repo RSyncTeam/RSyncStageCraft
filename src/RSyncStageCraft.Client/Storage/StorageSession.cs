@@ -72,6 +72,18 @@ public sealed class StorageSession : IDisposable
     private readonly object sync = new();
     private readonly long storeLimit;
     private HumanCatalogueStore? store;
+    private AppearanceLibrary? library;
+
+    public AppearanceLibrary Library()
+    {
+        lock (sync)
+        {
+            ObjectDisposedException.ThrowIf(disposed,this);
+            if (!Owned || Prospective || JournalRefusal != null)
+                throw new InvalidOperationException("The appearance library requires active private storage.");
+            return library ??= new AppearanceLibrary(CatalogueRoot,this);
+        }
+    }
     private StorageLockHold? rootHold;
     private StorageSessionRefusals refusals;
     private int uses;

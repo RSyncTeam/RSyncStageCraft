@@ -116,7 +116,8 @@ public static class HumanLookCatalogue
     /// <para><paramref name="progress"/> (optional, display only) is told U2 to U4 from the transfer's own phases and file reports.</para>
     public static async Task<HumanLookUploadOutcome> UploadAsync(HumanSharedPackage package, string label, RscUserId self,
         HumanCatalogueStore store, AppearanceBlobCache cache, AppearanceTransferClient transfer, CancellationToken cancellationToken,
-        Action<HumanLookUploadProgress>? progress = null)
+        Action<HumanLookUploadProgress>? progress = null, bool actorStage = false, Func<ServerConnectionSettings,bool>? authorized = null,
+        IReadOnlyDictionary<ContentHash,string>? stagedFiles=null, Guid? requiredStage=null, Action<Guid>? stagedAt=null)
     {
         ArgumentNullException.ThrowIfNull(package);
         ArgumentNullException.ThrowIfNull(store);
@@ -128,6 +129,7 @@ public static class HumanLookCatalogue
         var stored = new List<HumanCatalogueHold>();
         AppearanceTransferResult upload;
         var missing = -1;
+        long? estimate=null;
         AppearanceUploadPhase? reached = null;
         try
         {
@@ -141,6 +143,12 @@ public static class HumanLookCatalogue
             }
             foreach (var blob in package.StoredFiles)
             {
+                if(actorStage && stagedFiles!=null && ContentHash.TryParse(blob.Hash,out var converted) &&
+                    stagedFiles.TryGetValue(converted,out var source))
+                {
+                    sources[converted]=source;
+                    continue;
+                }
                 var (hold, problem) = await store.HoldAsync(blob, cancellationToken).ConfigureAwait(false);
                 if (hold is null)
                     return new(HumanLookUploadStatus.NotUploaded, null,
@@ -150,7 +158,7 @@ public static class HumanLookCatalogue
                     sources[hash] = hold.FilePath;
             }
             var total = package.Manifest.Blobs.Count;
-            upload = await transfer.UploadBundleAsync(package.Manifest, sources, cancellationToken: cancellationToken,
+            upload = await transfer.UploadBundleAsync(package.Manifest, sources, cancellationToken: cancellationToken, actorStage: actorStage, authorized:authorized,requiredStage:requiredStage,stagedAt:stagedAt, estimate:size=>estimate=size,
                 phase: phase =>
                 {
                     // The phase is recorded first and exactly as before: CommitMayHaveHappened reads it.
@@ -160,13 +168,13 @@ public static class HumanLookCatalogue
                         AppearanceUploadPhase.CheckingServer => HumanLookUploadStage.CheckingServer,
                         AppearanceUploadPhase.UploadingFiles => HumanLookUploadStage.UploadingFiles,
                         _ => HumanLookUploadStage.Finishing,
-                    }, total, missing));
+                    }, total, missing) { EstimatedNewBytes=estimate });
                 },
                 missing: count => missing = count,
                 progress: progress is null
                     ? null
                     : file => AppearanceProgress.Report(progress,
-                        new HumanLookUploadProgress(HumanLookUploadStage.UploadingFiles, total, missing, file))).ConfigureAwait(false);
+                        new HumanLookUploadProgress(HumanLookUploadStage.UploadingFiles, total, missing, file) { EstimatedNewBytes=estimate })).ConfigureAwait(false);
         }
         finally
         {
@@ -185,10 +193,18 @@ public static class HumanLookCatalogue
             }
         }
         var shortId = package.ShortId;
+        if (actorStage && upload.Status==AppearanceTransferStatus.ServerBusy && upload.ServerCode=="sharingPaused")
+            return new(HumanLookUploadStatus.NotUploaded,null,"Human sharing is temporarily paused by the server.");
         if (upload.Status != AppearanceTransferStatus.Succeeded)
             return CommitMayHaveHappened(reached, upload.Status)
                 ? new(HumanLookUploadStatus.CommitUncertain, id, UploadFailed(reached, upload.Status, shortId))
                 : new(HumanLookUploadStatus.NotUploaded, null, UploadFailed(reached, upload.Status, shortId));
+        if (actorStage)
+        {
+            AppearanceProgress.Report(progress,new HumanLookUploadProgress(HumanLookUploadStage.Finishing)
+                { EstimatedNewBytes=estimate });
+            return new(HumanLookUploadStatus.Uploaded,id,"Ready to share.");
+        }
         var counts = $"format 3, {package.Manifest.Blobs.Count} blob(s), {Math.Max(missing, 0)} uploaded, " +
             $"Customize+ {(package.ProfileIncluded ? "included" : "none")}";
         if (upload.AlreadyExisted)

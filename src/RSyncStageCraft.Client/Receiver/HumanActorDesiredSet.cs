@@ -83,9 +83,13 @@ public sealed class HumanActorDesiredSet
                     return HumanActorDesiredStatus.StaleRevision;
                 if (state == held)
                     return HumanActorDesiredStatus.Unchanged;
-                // The bundle id is immutable: a state naming another bundle for the same object is refused.
-                if (!string.Equals(state.AppearanceBundleId, held.AppearanceBundleId, StringComparison.Ordinal) ||
-                    state.OwnerId != held.OwnerId)
+                // A later move cannot rewrite history. Replacing a look must
+                // identify a new appearance revision after the last seen state.
+                if (state.Revision == held.Revision || state.OwnerId != held.OwnerId ||
+                    state.SceneId != held.SceneId || state.AppearanceRevision < held.AppearanceRevision ||
+                    (state.AppearanceRevision != held.AppearanceRevision
+                        ? state.AppearanceRevision <= held.Revision.Value
+                        : state.AppearanceBundleId != held.AppearanceBundleId))
                     return HumanActorDesiredStatus.Invalid;
             }
             else if (humans.Count >= MaximumHumans)

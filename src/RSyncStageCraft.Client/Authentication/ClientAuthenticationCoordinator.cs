@@ -797,6 +797,7 @@ public sealed class ClientAuthenticationCoordinator
                 ObjectProtocolMessageType.PreviewClear => ClientControlRequestKind.PreviewClear,
                 ObjectProtocolMessageType.CommitClear => ClientControlRequestKind.CommitClear,
                 ObjectProtocolMessageType.GetRestoreStatus => ClientControlRequestKind.GetRestoreStatus,
+                ObjectProtocolMessageType.ChangeLook => ClientControlRequestKind.ChangeLook,
                 ObjectProtocolMessageType.CommitRestore => ClientControlRequestKind.CommitRestore,
                 ObjectProtocolMessageType.ImportLayout => ClientControlRequestKind.ImportLayout,
                 ObjectProtocolMessageType.CreateObject => ClientControlRequestKind.CreateObject,
@@ -910,6 +911,10 @@ public sealed class ClientAuthenticationCoordinator
                 break;
             case CommitClearRequest request:
                 messageType = ObjectProtocolMessageType.CommitClear;
+                messageId = request.RequestId;
+                break;
+            case LookRequest request when request.IsValid:
+                messageType = ObjectProtocolMessageType.ChangeLook;
                 messageId = request.RequestId;
                 break;
             case GetRestoreStatusRequest request:

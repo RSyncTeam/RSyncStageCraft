@@ -13,12 +13,15 @@ internal sealed class DistanceOrder<T>(Func<T, AuthoritativeObjectState?> resolv
     private Vector3 origin;
     private long nextRefresh;
     private bool pending;
+    private bool byName;
     internal bool PendingMembership { get; private set; }
 
     private static int Category(AuthoritativeObjectState? state) => state is LightState or ActorState ? 1 : 0;
 
-    internal IReadOnlyList<T> Apply(IReadOnlyList<T> items, Vector3? player, long now, bool hold)
+    internal IReadOnlyList<T> Apply(IReadOnlyList<T> items, Vector3? player, long now, bool hold, Func<T,string>? label=null)
     {
+        if(byName!=(label!=null)) { previous=null; byName=label!=null; }
+        if(byName) player=Vector3.Zero;
         if (player is not { } at || !float.IsFinite(at.LengthSquared()) || items.Count < 2)
         {
             previous = null;
@@ -35,7 +38,10 @@ internal sealed class DistanceOrder<T>(Func<T, AuthoritativeObjectState?> resolv
 
         if (update)
         {
-            var order = items.Select(resolve).Where(s => s != null).OrderBy(Category)
+            var order = label!=null
+                ? items.OrderBy(item=>Category(resolve(item))).ThenBy(label,StringComparer.OrdinalIgnoreCase)
+                    .Select(resolve).Where(s=>s!=null)
+                : items.Select(resolve).Where(s => s != null).OrderBy(Category)
                 .ThenBy(s => ObjectTransform.TryOf(s, out var pose)
                     ? Vector3.DistanceSquared(at, pose.Position) : float.PositiveInfinity)
                 .ThenBy(s => s!.ObjectId.Value);
