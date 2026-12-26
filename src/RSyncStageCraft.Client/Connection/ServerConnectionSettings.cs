@@ -1,3 +1,4 @@
+using RSyncStageCraft.Core.Appearance;
 using RSyncStageCraft.Core.Authentication;
 
 namespace RSyncStageCraft.Core.Connection;
@@ -13,7 +14,7 @@ public sealed class ServerConnectionSettings
 
     public ServerConnectionSettings(string? endpoint, string? accessKey, bool enabled)
     {
-        Endpoint = endpoint?.Trim() ?? string.Empty;
+        Endpoint = AppearanceEndpoint.Control(endpoint)?.AbsoluteUri ?? endpoint ?? string.Empty;
         AccessKey = accessKey?.Trim() ?? string.Empty;
         Enabled = enabled;
     }
@@ -33,32 +34,20 @@ public sealed class ServerConnectionSettings
     /// </summary>
     public static bool TryParseEndpoint(string? endpoint, out Uri? uri, out string problem)
     {
-        uri = null;
-        problem = string.Empty;
-        if (string.IsNullOrWhiteSpace(endpoint) ||
-            !Uri.TryCreate(endpoint.Trim(), UriKind.Absolute, out var parsed))
-        {
-            problem = "Enter the server address (wss://...).";
-            return false;
-        }
-        if (!string.IsNullOrEmpty(parsed.UserInfo) || !string.IsNullOrEmpty(parsed.Fragment))
-        {
-            problem = "The server address must not contain a user name or fragment.";
-            return false;
-        }
-        if (parsed.Scheme == "wss" || (parsed.Scheme == "ws" && parsed.IsLoopback))
-        {
-            uri = parsed;
-            return true;
-        }
-        problem = "The server address must start with wss://.";
-        return false;
+        uri = AppearanceEndpoint.Control(endpoint);
+        problem = uri is not null ? string.Empty : string.IsNullOrWhiteSpace(endpoint)
+            ? "Enter the server address (wss://...)."
+            : "Enter a secure server address without a custom path, user information, query or fragment.";
+        return uri is not null;
     }
+
+    public static string DisplayAddress(string endpoint) =>
+        AppearanceEndpoint.Control(endpoint)?.GetLeftPart(UriPartial.Authority) ?? endpoint;
 
     /// <summary>Format check only; the server decides whether the key is valid.</summary>
     public bool HasWellFormedAccessKey =>
         HasAccessKey && AuthenticationMessageCodec.IsCanonicalCredential(AccessKey.AsSpan());
 
     public override string ToString() =>
-        $"Endpoint={Endpoint}, AccessKey={(HasAccessKey ? "(set)" : "(not set)")}, Enabled={Enabled}";
+        $"Endpoint={AppearanceEndpoint.Control(Endpoint)?.Authority ?? "(invalid)"}, AccessKey={(HasAccessKey ? "(set)" : "(not set)")}, Enabled={Enabled}";
 }

@@ -90,9 +90,26 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
     private readonly CancellationTokenSource stopping = new();
     // One pipeline per human object id; written on the game thread under the gate.
     private readonly Dictionary<RscObjectId, Pipeline> pipelines = [];
+    // Preparation only. No baseline, native identity, hold set or scheduler
+    // entitlement until the old pipeline retires and normal admission succeeds.
+    private readonly Dictionary<RscObjectId, Pipeline> incoming = [];
+    private readonly record struct Display(string Bundle, HumanWeaponVisibility Weapon, long Marker, RscUserId Owner, RscSceneId? Scene)
+    {
+        public static Display Of(HumanActorState human) => new(human.AppearanceBundleId, human.WeaponVisibility, human.AppearanceRevision, human.OwnerId, human.SceneId);
+    }
     private readonly Dictionary<RscObjectId, string> refused = [];
+    private HumanActorState? retryTarget;
+    internal static bool TransientDownload(AppearanceTransferStatus status) =>
+        status is AppearanceTransferStatus.ServerBusy or AppearanceTransferStatus.ConnectionInterrupted or AppearanceTransferStatus.TimedOut;
+
+    internal static bool CanRetryDownload(string reason) => reason is
+        "the bundle could not be fetched (ServerBusy)" or
+        "the bundle could not be fetched (ConnectionInterrupted)" or
+        "the bundle could not be fetched (TimedOut)";
+
+    internal void RequestLocalRetry(HumanActorState target) => Interlocked.Exchange(ref retryTarget,target);
     // Protocol 8: the weapon visibility each refusal was latched for; a desired human with another value is tried again.
-    private readonly Dictionary<RscObjectId, HumanWeaponVisibility> refusedFor = [];
+    private readonly Dictionary<RscObjectId, Display> refusedFor = [];
 
     /// <summary>
     /// Protocol 8 (game thread): humans whose pipeline left for a new weapon
@@ -159,6 +176,11 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
     {
         public HumanActorState State { get; set; } = state;
         public long Admission { get; } = admission;
+        public ReceiverSessionKey? Receiver { get; init; }
+        public Display InitialDisplay { get; } = Display.Of(state);
+        public long? StaleSince;
+        public long LastProgress;
+        public Dictionary<string,(int Finished, long Received)>? DownloadHighWater;
 
         /// <summary>
         /// Protocol 8: the weapon visibility this pipeline was admitted, prepared
@@ -406,6 +428,7 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
     /// load-time journal refusal, a latched STOP or retained holds), from the
     /// load refusal and the last published snapshot only; null when none holds.
     /// </summary>
+    internal bool StillHere(SceneLocation location) => !shutDown && services.Here() == location;
     internal string? PlaceBlock => HumanPlaceGuard.Block(loadRefusal(), HostStatus);
 
     /// <summary>On any thread, counts each Upload entry that ended (any outcome), so Appearances refreshes once after it.</summary>
@@ -456,7 +479,7 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
                     return "The human actor host is shutting down.";
                 if (hostStop is not null || endedUnresolved != 0)
                     return cleanup;
-                if (preparing != 0)
+                if (preparing != 0 || incoming.Count != 0)
                     return "Wait for human actors to finish preparing before saving.";
                 foreach (var pipeline in pipelines.Values)
                 {
@@ -488,13 +511,39 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
         if (shutDown)
             return;
         lock (gate)
+        {
+            if (latest.Session != desired.Session)
+            {
+                Interlocked.Exchange(ref retryTarget,null);
+                refused.Clear();
+                refusedFor.Clear();
+                redrawing.Clear();
+            }
             latest = desired;
+        }
         scheduler.BeginUpdate();
         var exit = SafeSceneExit();
         IReadOnlyList<HumanActorState> here = exit is null ? HumanActorsHere.In(desired, services.Here()) : [];
         var wanted = here.ToDictionary(human => human.ObjectId);
         // Strict release priority while the host is leaving (a scene exit, a suppression or the session's end).
         scheduler.Leaving = exit is not null;
+        lock (gate)
+        {
+            foreach (var pair in incoming.ToArray())
+                if (pair.Value.Receiver != desired.Session || !wanted.TryGetValue(pair.Key, out var next) || pair.Value.InitialDisplay != Display.Of(next)
+                    || pair.Value.State.OwnerId != next.OwnerId || pair.Value.State.SceneId != next.SceneId)
+                    DiscardIncoming(pair.Key);
+        }
+        // Retry only local preparation for this exact, still wanted revision.
+        if(Interlocked.Exchange(ref retryTarget,null) is { } retry && exit==null && hostStop==null &&
+            wanted.TryGetValue(retry.ObjectId,out var actual) && retry==actual &&
+            refusedFor.TryGetValue(retry.ObjectId,out var display) && display==Display.Of(retry) &&
+            refused.TryGetValue(retry.ObjectId,out var reason) &&
+            CanRetryDownload(reason))
+        {
+            refused.Remove(retry.ObjectId);
+            refusedFor.Remove(retry.ObjectId);
+        }
         // A refusal holds only while its human stays desired here: leaving the scene (or GPose, a cutscene, a loading
         // screen) and coming back tries again, so a transient failure is not permanent.
         foreach (var gone in refused.Keys.Where(id => !wanted.ContainsKey(id)).ToArray())
@@ -506,7 +555,7 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
         // Protocol 8: a display change clears that human's refusal, so it is tried again with the new value.
         foreach (var (id, value) in refusedFor.ToArray())
         {
-            if (wanted.TryGetValue(id, out var now) && now.WeaponVisibility != value)
+            if (wanted.TryGetValue(id, out var now) && Display.Of(now) != value)
             {
                 refused.Remove(id);
                 refusedFor.Remove(id);
@@ -541,8 +590,27 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
             // Protocol 8: another weapon visibility, at any stage: this pipeline leaves by the existing removal path
             // (a release step once spawned) and the human is admitted again, with a fresh preparation, on a later tick.
             // Its prepared result or refusal, if any, is stale and is dropped below.
-            if (pipeline.Leaving is null && target is not null && target.WeaponVisibility != pipeline.Visibility)
-                pipeline.Leaving = DisplayChanged;
+            if (pipeline.Leaving is null && target is not null)
+            {
+                if (pipeline.Receiver != desired.Session || pipeline.InitialDisplay.Owner != target.OwnerId ||
+                    pipeline.InitialDisplay.Scene != target.SceneId)
+                    pipeline.Leaving = "the owning session or actor identity changed";
+                else if (pipeline.InitialDisplay.Bundle != target.AppearanceBundleId ||
+                         pipeline.InitialDisplay.Marker != target.AppearanceRevision)
+                {
+                    // Never allow an obsolete hidden pipeline to reach its first reveal.
+                    if (!pipeline.Started || pipeline.Baseline.Phase != HumanActorPhase.Visible ||
+                        ReleaseForReplacement(pipeline, target))
+                        pipeline.Leaving = DisplayChanged;
+                }
+                else
+                {
+                    pipeline.StaleSince = null;
+                    pipeline.DownloadHighWater = default;
+                    if (target.WeaponVisibility != pipeline.Visibility)
+                        pipeline.Leaving = DisplayChanged;
+                }
+            }
             if (pipeline.Leaving is not null)
             {
                 ready?.Abandon();
@@ -603,6 +671,10 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
         if (exit is null)
         {
             AdmitNew(here);
+            lock (gate)
+                foreach (var id in incoming.Keys.ToArray())
+                    if (!pipelines.ContainsKey(id) || refused.ContainsKey(id))
+                        DiscardIncoming(id);
             StartPreparations();
         }
         scheduler.EndUpdate();
@@ -652,7 +724,7 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
         foreach (var (id, why) in plan.Refuse)
         {
             if (here.FirstOrDefault(human => human.ObjectId == id) is { } human)
-                Refuse(id, why, human.WeaponVisibility);
+                Refuse(id, why, Display.Of(human));
         }
         foreach (var (id, why) in plan.Waiting)
             waiting[id] = why;
@@ -714,7 +786,11 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
         lock (gate)
         {
             states = pipelines.Values.Where(pipeline => pipeline.Leaving is null)
-                .ToDictionary(pipeline => pipeline.ObjectId, pipeline => new HumanPipelineStatus(pipeline.Started, pipeline.Baseline.Phase, pipeline.Baseline.Stop,
+                .ToDictionary(pipeline => pipeline.ObjectId, pipeline =>
+                    incoming.TryGetValue(pipeline.ObjectId, out var next)
+                        ? new HumanPipelineStatus(false, HumanActorPhase.None, null, next.AwaitingSlot,
+                            next.Download is { } staged ? HumanDownloadStatus.Of(staged) : null)
+                        : new HumanPipelineStatus(pipeline.Started, pipeline.Baseline.Phase, pipeline.Baseline.Stop,
                     pipeline.AwaitingSlot, pipeline.Download is { } download ? HumanDownloadStatus.Of(download) : null));
             // The slot queue, in the order StartPreparations grants slots.
             var slots = pipelines.Values.Where(pipeline => pipeline.AwaitingSlot && pipeline.Leaving is null).OrderBy(pipeline => pipeline.Admission).ToArray();
@@ -865,6 +941,8 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
         lock (gate)
         {
             shutDown = true;
+            foreach (var id in incoming.Keys.ToArray())
+                DiscardIncoming(id);
             foreach (var pipeline in pipelines.Values)
             {
                 pipeline.Prepared?.Abandon();
@@ -969,6 +1047,43 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
             log.Routine(LogPrefix + $"shared humans wait: {reason}.");
     }
 
+    private Pipeline NewPipeline(HumanActorState state) =>
+        new(state, ++admissions, CancellationTokenSource.CreateLinkedTokenSource(stopping.Token)) { Receiver = latest.Session };
+
+    // Caller holds gate. Workers publish only into an exact still-owned instance.
+    private void DiscardIncoming(RscObjectId id)
+    {
+        if (!incoming.Remove(id, out var obsolete)) return;
+        obsolete.Cancel.Cancel();
+        obsolete.Prepared?.Abandon();
+        obsolete.DropStorageUse();
+    }
+
+    private bool ReleaseForReplacement(Pipeline old, HumanActorState target)
+    {
+        var now = Environment.TickCount64;
+        old.StaleSince ??= old.LastProgress = now;
+        lock (gate)
+        {
+            if (shutDown) return true;
+            if (!incoming.TryGetValue(old.ObjectId, out var next))
+                incoming.Add(old.ObjectId, next = NewPipeline(target));
+            if (next.Prepared != null || next.PreparationRefused != null) return true;
+            var progress = next.Download;
+            var highWater = (progress?.Finished ?? 0, progress?.ReceivedBytes ?? 0L);
+            var expired = now - old.StaleSince.Value >= 300_000 || now - old.LastProgress >= 60_000;
+            var seen = old.DownloadHighWater ??= new(StringComparer.Ordinal);
+            var identity = target.AppearanceBundleId;
+            if (!expired && (seen.Count < 64 || seen.ContainsKey(identity)) &&
+                highWater.CompareTo(seen.GetValueOrDefault(identity)) > 0)
+            {
+                seen[identity] = highWater;
+                old.LastProgress = now;
+            }
+            return expired;
+        }
+    }
+
     /// <summary>
     /// Game thread: a new human is admitted. Its pipeline is composed and holds
     /// its place at once; its download and preparation wait for a slot
@@ -976,12 +1091,15 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
     /// </summary>
     private void Admit(HumanActorState target)
     {
-        var cancel = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
-        var pipeline = new Pipeline(target, ++admissions, cancel);
-        Compose(pipeline);
+        Pipeline pipeline;
         int count;
         lock (gate)
         {
+            if (shutDown) return;
+            pipeline = incoming.Remove(target.ObjectId, out var staged)
+                ? staged : NewPipeline(target);
+            pipeline.State = target;
+            Compose(pipeline);
             pipelines[target.ObjectId] = pipeline;
             count = pipelines.Count;
         }
@@ -1007,7 +1125,7 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
             {
                 if (preparing >= PreparationSlots)
                     return;
-                next = pipelines.Values.Where(pipeline => pipeline.AwaitingSlot && pipeline.Leaving is null)
+                next = pipelines.Values.Concat(incoming.Values).Where(pipeline => pipeline.AwaitingSlot && pipeline.Leaving is null)
                     .OrderBy(pipeline => pipeline.Admission).FirstOrDefault();
                 if (next is null)
                     return;
@@ -1015,6 +1133,14 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
             }
             if (ReadNow() is not { } read)
             {
+                lock (gate)
+                {
+                    if (incoming.TryGetValue(next.ObjectId, out var staged) && staged == next)
+                    {
+                        next.PreparationRefused = "the versions or the player's resources could not be read";
+                        continue;
+                    }
+                }
                 End(next, "the versions or the player's resources could not be read", "not prepared");
                 continue;
             }
@@ -1104,7 +1230,8 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
                 // Protocol 8: a pipeline is admitted with one fixed weapon value and leaves (Leaving set) when the setting
                 // changes, so a result for an earlier value finds its pipeline leaving or replaced and is dropped.
                 if (!shutDown && !cancellationToken.IsCancellationRequested &&
-                    pipelines.TryGetValue(target.ObjectId, out var now) && ReferenceEquals(now, pipeline) && pipeline.Leaving is null)
+                    pipeline.Leaving is null &&
+                    (pipelines.GetValueOrDefault(target.ObjectId) == pipeline || incoming.GetValueOrDefault(target.ObjectId) == pipeline))
                 {
                     if (ready is not null && glamourer is not null)
                     {
@@ -1142,6 +1269,13 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
             return (null, StorageUnavailable);
         var download = await session.Transfer.DownloadBundleAsync(bundleId, cancellationToken, AppearanceManifestReadOptions.AllowHumanPackages, progress)
             .ConfigureAwait(false);
+        for(int retry=0; retry<2 && download.Manifest==null &&
+            TransientDownload(download.Result.Status);retry++)
+        {
+            await Task.Delay(retry==0 ? 1000 : 3000,cancellationToken).ConfigureAwait(false);
+            download=await session.Transfer.DownloadBundleAsync(bundleId,cancellationToken,
+                AppearanceManifestReadOptions.AllowHumanPackages,progress).ConfigureAwait(false);
+        }
         if (download.Manifest is not { } manifest)
             return (null, $"the bundle could not be fetched ({download.Result.Status})");
         if (manifest.OwnerId != target.OwnerId)
@@ -1273,10 +1407,9 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
             log.Routine(LogPrefix + $"shared human {pipeline.Short} {(pipeline.Started ? "removed" : "no longer prepared")}: {pipeline.Leaving}.");
             return;
         }
-        // Its baseline's per-update checks keep running while it waits; it takes no progress step.
         if (!scheduler.Request(pipeline.ObjectId.Value, HumanStepClass.Release))
         {
-            pipeline.Baseline.OnFrameworkUpdate();
+            pipeline.Baseline.HidePendingRelease();
             pipeline.Session.Settle();
             return;
         }
@@ -1310,7 +1443,7 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
         Retire(pipeline);
         if (ended is not null)
             log(LogPrefix + $"shared human {pipeline.Short} {ended}.");
-        Refuse(pipeline.ObjectId, why, pipeline.Visibility);
+        Refuse(pipeline.ObjectId, why, pipeline.InitialDisplay);
     }
 
     /// <summary>
@@ -1344,7 +1477,7 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
     /// Latches a refusal for one object (logged once) while it stays desired
     /// here with the same weapon visibility (protocol 8: another value clears it).
     /// </summary>
-    private void Refuse(RscObjectId objectId, string why, HumanWeaponVisibility visibility)
+    private void Refuse(RscObjectId objectId, string why, Display visibility)
     {
         redrawing.Remove(objectId);
         if (refused.TryAdd(objectId, why))

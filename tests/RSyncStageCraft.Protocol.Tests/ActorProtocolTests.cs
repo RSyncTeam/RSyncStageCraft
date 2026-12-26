@@ -14,9 +14,9 @@ public sealed class ActorProtocolTests
     private static readonly RscUserId Owner = new("owner");
 
     [Fact]
-    public void Protocol9IsCurrentAndProtocols5To8AreRefused()
+    public void Protocol10IsCurrentAndEarlierProtocolsAreRefused()
     {
-        Assert.Equal(9, ProtocolConstants.CurrentVersion);
+        Assert.Equal(10, ProtocolConstants.CurrentVersion);
         var codec = new ObjectControlMessageCodec();
         var envelope = new SessionMessageEnvelope(5, ObjectProtocolMessageType.CreateObject, Guid.NewGuid(), 1, 1, 1);
         Assert.False(codec.TryEncode(envelope, Create(), out _, out _));

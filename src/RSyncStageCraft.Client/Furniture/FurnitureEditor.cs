@@ -210,7 +210,7 @@ public sealed class FurnitureEditor
         uint bnpcBaseId,
         Vector3 position,
         float yawRadians,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, string? customName = null)
     {
         if (here is not { IsValid: true } location || LocationScenes.SceneFor(location) is not { } scene)
             return Task.FromResult(new ServerCommandResult(ServerCommandStatus.Invalid, Detail: "Your location is not known."));
@@ -220,7 +220,7 @@ public sealed class FurnitureEditor
         if (!ActorLimits.IsValidPosition(state))
             return Task.FromResult(new ServerCommandResult(ServerCommandStatus.Invalid, Detail: "Invalid position."));
         var payload = new ActorCreatePayload(
-            scene, bnpcBaseId, state, ActorLimits.NormalizeYaw(yawRadians), ActorLimits.DefaultScale, location);
+            scene, bnpcBaseId, state, ActorLimits.NormalizeYaw(yawRadians), ActorLimits.DefaultScale, location) { CustomName = customName };
         var request = new CreateObjectRequest(Guid.NewGuid(), payload);
         return request.IsValid
             ? submit(request, cancellationToken)
@@ -311,7 +311,7 @@ public sealed class FurnitureEditor
         string bundleId,
         Vector3 position,
         float yawRadians,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, string? customName = null)
     {
         if (here is not { IsValid: true } location || LocationScenes.SceneFor(location) is not { } scene)
             return Task.FromResult(new ServerCommandResult(ServerCommandStatus.Invalid, Detail: "Your location is not known."));
@@ -321,7 +321,7 @@ public sealed class FurnitureEditor
         if (!ActorLimits.IsValidPosition(state))
             return Task.FromResult(new ServerCommandResult(ServerCommandStatus.Invalid, Detail: "Invalid position."));
         // Protocol 8: every new human starts with its sheathed weapon hidden.
-        var payload = new HumanActorCreatePayload(scene, bundleId, state, ActorLimits.NormalizeYaw(yawRadians), HumanWeaponVisibility.Hidden, location);
+        var payload = new HumanActorCreatePayload(scene, bundleId, state, ActorLimits.NormalizeYaw(yawRadians), HumanWeaponVisibility.Hidden, location) { CustomName = customName };
         var request = new CreateObjectRequest(Guid.NewGuid(), payload);
         return request.IsValid
             ? submit(request, cancellationToken)

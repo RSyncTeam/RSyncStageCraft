@@ -303,6 +303,30 @@ public sealed class HumanSharedHostTests : IDisposable
     }
 
     [Fact]
+    public void DownloadRetryOnlyReadmitsTheSameDesiredRevisionAfterTransientFailure()
+    {
+        foreach(var status in Enum.GetValues<AppearanceTransferStatus>())
+        {
+            var transient=status is AppearanceTransferStatus.ServerBusy or AppearanceTransferStatus.TimedOut or AppearanceTransferStatus.ConnectionInterrupted;
+            Assert.Equal(transient,HumanSharedActorRun.TransientDownload(status));
+            Assert.Equal(transient,HumanSharedActorRun.CanRetryDownload($"the bundle could not be fetched ({status})"));
+        }
+        var humans=new[]{Human(1,1),Human(2,2)};
+        Tick(humans,complete:false);
+        ports.Fail(ports.Pending[0],"the bundle could not be fetched (TimedOut)");
+        Tick(humans,complete:false);
+        Assert.True(host.HostStatus.Find(Id(1))!.Refused);
+        host.RequestLocalRetry(humans[0] with { Revision=new(99) });
+        Tick(humans,complete:false);
+        Assert.True(host.HostStatus.Find(Id(1))!.Refused);
+        host.RequestLocalRetry(humans[0]);
+        Tick(humans,complete:false);
+        Assert.False(host.HostStatus.Find(Id(1))!.Refused);
+        Assert.Equal(2,ports.Pending.Count(p=>p.Id==Id(1)));
+        Assert.Single(ports.Pending,p=>p.Id==Id(2));
+    }
+
+    [Fact]
     public void AFailedPreparationIsRefusedForThatHumanAloneAndFreesItsSlot()
     {
         var humans = Enumerable.Range(1, 3).Select(id => Human(id, id)).ToArray();
@@ -1058,6 +1082,77 @@ public sealed class HumanSharedHostTests : IDisposable
         Assert.Equal((0, 0, 0), (retention.Active, retention.Retained, retention.Registered));
         Assert.DoesNotContain(lines, line => line.Contains("CLEANUP FAILURE", StringComparison.Ordinal));
         Assert.Null(host.StopReason);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReplacementPreparesOnceBeforeRemovingTheOldHuman(bool weaponAlso)
+    {
+        var a = Human(1,1);
+        UntilVisible([a]);
+        var original = Assert.Single(Actors());
+        var b = Human(1,2,2,visibility: weaponAlso ? HumanWeaponVisibility.Hidden : a.WeaponVisibility);
+        Tick([b],complete:false);
+        Assert.Equal(2,ports.Pending.Count);
+        Assert.Equal(original,Assert.Single(Actors()));
+        Assert.NotEqual(HumanHostStatusKind.Visible, host.HostStatus.Find(Id(1))?.Kind);
+        Assert.Single(ports.Planned);
+        var moved = b with { Revision = new ObjectRevision(3), Position = new(7,0,9) };
+        Tick([moved]);
+        Assert.NotNull(host.PlayerCaptureBlock);
+        Until([moved], () => ports.Planned.Count == 2 && host.HostStatus.Find(Id(1))?.Kind == HumanHostStatusKind.Visible);
+        Assert.Equal(2,ports.Pending.Count);
+        Assert.Equal(new System.Numerics.Vector3(7,0,9),ports.Scene.At(Assert.Single(Actors())).Position);
+        Assert.All(ports.Pending[0].Ready!.Holds,hold => Assert.False(hold.Stream.CanRead));
+        Assert.All(ports.Pending[1].Ready!.Holds,hold => Assert.True(hold.Stream.CanRead));
+        Assert.Null(host.StopReason);
+    }
+
+    [Fact]
+    public void SimultaneousRemovalHidesEvenTheActorWaitingForAReleaseStep()
+    {
+        UntilVisible([Human(1,1),Human(2,2)]);
+        Assert.Equal(2,Actors().Count());
+        Tick([]);
+        Assert.All(Actors(), id => Assert.Equal(0f,ports.Scene.At(id).Alpha));
+        Tick([]);
+        Assert.Empty(Actors());
+    }
+
+    [Fact]
+    public void SameBundleNewAppearanceRevisionRebuildsOnce()
+    {
+        var original = Human(1,1);
+        UntilVisible([original]);
+        var reapply = original with { Revision = new(2), AppearanceRevision = 2 };
+        Until([reapply], () => ports.Planned.Count == 2 && host.HostStatus.Find(Id(1))?.Kind == HumanHostStatusKind.Visible);
+        Tick([reapply]);
+        Assert.Equal(2, ports.Pending.Count);
+        Assert.Single(Actors());
+    }
+
+    [Fact]
+    public void SessionHandoverAbandonsPreparedReplacement()
+    {
+        var first = Human(1,1);
+        UntilVisible([first]);
+        var second = Human(1,2,2);
+        Tick([second]);
+        var old = ports.Pending.Last().Ready!;
+        host.Tick(new HumanActorDesiredView(new ReceiverSessionKey(2,2,2),++version,[second]));
+        Assert.All(old.Holds, h => Assert.False(h.Stream.CanRead));
+        Assert.Single(ports.Planned);
+    }
+
+    [Fact]
+    public void DeleteDuringReplacementAbandonsIncomingAndCleansOldHuman()
+    {
+        UntilVisible([Human(1,1)]);
+        Tick([Human(1,2,2)]);
+        Until([], () => !Actors().Any());
+        Assert.Single(ports.Planned);
+        Assert.All(ports.Pending, p => Assert.All(p.Ready!.Holds, hold => Assert.False(hold.Stream.CanRead)));
     }
 
     [Theory]

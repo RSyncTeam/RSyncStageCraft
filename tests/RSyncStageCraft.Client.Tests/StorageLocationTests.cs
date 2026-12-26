@@ -206,6 +206,25 @@ public sealed class StorageLocationTests : IDisposable
     }
 
     [Fact]
+    public async Task MovePreservesTheSeparateLibraryAndItsOriginalAssets()
+    {
+        SeedExistingInstall();
+        Resolve(GameA);
+        var library = Path.Combine(layout.DefaultCatalogue,"library-v2");
+        Directory.CreateDirectory(Path.Combine(library,"blobs"));
+        var data = new byte[]{1,2,3,4};
+        var id = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)).ToLowerInvariant();
+        File.WriteAllBytes(Path.Combine(library,"blobs",id+".blob"),data);
+        File.WriteAllText(Path.Combine(library,"library.json"),"""{"Format":1,"Generation":1,"Looks":[]}""");
+        var source = Snapshot(layout.DefaultCatalogue);
+        var worker = StartMove(custom);
+        var result = await worker.RunAsync(default);
+        Assert.Equal(StorageMoveOutcome.Finished,result.Outcome);
+        Assert.Equal(source,Snapshot(layout.Catalogue(custom)));
+        AssertContains(source,Snapshot(layout.DefaultCatalogue));
+    }
+
+    [Fact]
     public async Task AMoveCopiesVerifiesAndCommitsAndTheSourceKeepsEveryByte()
     {
         SeedExistingInstall();

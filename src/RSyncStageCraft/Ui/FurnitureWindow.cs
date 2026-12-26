@@ -370,7 +370,7 @@ internal sealed partial class FurnitureWindow
         state is FurnitureState item ? connection.Resolver.Catalog.Find(item.FurnitureIdentity).Row?.Name ?? item.FurnitureIdentity
             : "Point light";
 
-    private bool MatchesSearch(AuthoritativeObjectState state) => state switch
+    private bool MatchesSearch(AuthoritativeObjectState state) => state.CustomName is { } label && placedSearch.Matches(label) || state switch
     {
         LightState => placedSearch.Matches("Point light"),
         FurnitureState item => placedSearch.Matches(
@@ -412,7 +412,7 @@ internal sealed partial class FurnitureWindow
         }
 
         var player = pose();
-        placed = (AuthoritativeObjectState[])menu.Order(distanceOrder, placed, player);
+        placed = (AuthoritativeObjectState[])menu.Order(distanceOrder, placed, player, s=>s.CustomName ?? PlacedName(s));
         var pitch = PlacedRow + ImGui.GetStyle().ItemSpacing.Y;
         var height = Math.Min(placed.Length, ActorWindow.VisibleRows) * pitch + ImGui.GetStyle().WindowPadding.Y * 2;
         using (var list = ImRaii.Child("##furniture-placed", new Vector2(-1, height), true))
@@ -484,7 +484,7 @@ internal sealed partial class FurnitureWindow
                     RunFurnitureAction(furniture, RowAction.Move, player);
                 ImGui.SameLine();
             }
-            if (deletion.Draw(furniture.ObjectId, scene))
+            if (connection.Configuration.ConfirmPropDeletion ? deletion.Draw(furniture.ObjectId, scene) : ImGui.Button("Delete"))
                 RunFurnitureAction(furniture, RowAction.Delete, player);
         }
         if (EditControls.DrawHistory(connection, furniture, locked) is { } action)
@@ -565,7 +565,7 @@ internal sealed partial class FurnitureWindow
                     RunLightAction(light, RowAction.Move, player);
                 ImGui.SameLine();
             }
-            if (deletion.Draw(light.ObjectId, scene))
+            if (connection.Configuration.ConfirmPropDeletion ? deletion.Draw(light.ObjectId, scene) : ImGui.Button("Delete"))
                 RunLightAction(light, RowAction.Delete, player);
         }
         if (EditControls.DrawHistory(connection, light, locked) is { } action)

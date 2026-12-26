@@ -16,6 +16,10 @@ namespace RSyncStageCraft.Adapters;
 /// </summary>
 internal sealed class DalamudAppearancePlayerLocator(IObjectTable objects) : IAppearancePlayerLocator
 {
+    internal uint? JobOf(AppearancePlayer player) =>
+        IsStill(player) && objects.LocalPlayer is { } local && local.ClassJob.RowId != 0
+            ? local.ClassJob.RowId : null;
+
     public AppearancePlayer? LocalPlayer() =>
         objects.LocalPlayer is { } player && player.Address != nint.Zero
             ? new AppearancePlayer(player.ObjectIndex, player.Address, player.GameObjectId)

@@ -167,7 +167,7 @@ internal sealed class PluginConnection
                     // Scene objects and actors are drawn only where the place is fully known.
                     sceneKnown: scenes.Current is not null), token)
                 .WaitAsync(token),
-            log: log, furnishings: Resolver);
+            log: log, furnishings: Resolver) { AppearanceRecoveryDirectory=paths.ConfigDirectory };
         Editor = new FurnitureEditor((request, token) => Service.SubmitAsync(request, token));
         Gizmo = new FurnitureGizmoController(
             Objects,
@@ -391,7 +391,7 @@ internal sealed class PluginConnection
 
     internal string? SaveSettings(string endpoint, string? newAccessKey)
     {
-        endpoint = endpoint.Trim();
+        endpoint = ServerConnectionSettings.DisplayAddress(endpoint);
         if (ProtectedAccessKeyStore.Origin(endpoint) is not { } origin)
             return "Enter a valid server address. Settings were not changed.";
         string? failure = null;
@@ -471,6 +471,46 @@ internal sealed class PluginConnection
         {
             return false;
         }
+    }
+
+    internal void SetConfirmLookReplacement(bool enabled)
+    {
+        Configuration.ConfirmLookReplacement=enabled;
+        SaveConfiguration();
+    }
+
+    internal void SetConfirmPropDeletion(bool enabled)
+    {
+        Configuration.ConfirmPropDeletion=enabled;
+        SaveConfiguration();
+    }
+
+    internal void SetShareBc7(bool enabled)
+    {
+        Configuration.ShareBc7=enabled;
+        SaveConfiguration();
+    }
+
+    internal void ToggleCreatureFavorite(uint id)
+    {
+        if(id==0) return;
+        var saved=Configuration.FavoriteCreatures ??= [];
+        if(!saved.Remove(id)) saved.Add(id);
+        SaveConfiguration();
+    }
+
+    internal void SaveScenePreferences(string? tab=null,int? sort=null)
+    {
+        if (tab!=null) Configuration.LastMainTab=tab;
+        if (sort is >=0 and <=2) Configuration.SceneSort=sort.Value;
+        SaveConfiguration();
+    }
+
+    internal void SetTransferWarning(int mb)
+    {
+        if(mb is <1 or >10000) return;
+        Configuration.TransferWarningMb=mb;
+        SaveConfiguration();
     }
 
     private void SaveConfiguration()

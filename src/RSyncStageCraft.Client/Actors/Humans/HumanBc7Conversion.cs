@@ -47,6 +47,8 @@ public sealed record HumanBc7Context(
     long BudgetBytes = HumanBc7Conversion.DefaultBudgetBytes,
     Func<string, long?>? FreeBytes = null)
 {
+    internal Action<HumanBc7Lease>? OnWorkspaceAttached { get; init; }
+
     /// <summary>Test seam only: handed to the lease, called at each settlement step on the settling thread (production: null).</summary>
     internal Action<HumanBc7Lease, HumanBc7SettleStep>? SettleStep { get; init; }
 
@@ -291,6 +293,7 @@ public static class HumanBc7Conversion
             context.ConstructionStep?.Invoke(HumanBc7ConstructionStep.BeforeAttach);
             HumanBc7Gate.Attach(lease);
             attached = true;
+            context.OnWorkspaceAttached?.Invoke(lease);
 
             var converted = new Dictionary<ContentHash, (AppearanceBlobRef Blob, string Output)>();
             for (var index = 0; index < candidates.Count; index++)

@@ -341,6 +341,17 @@ public sealed class HumanActorPenumbraTests
     }
 
     [Fact]
+    public void AStaleUnlistedTextureKeepsTheActorHidden()
+    {
+        penumbra.ActorResolvesElsewhere=FakeHumanActorPenumbra.Vanilla;
+        var baseline=Applied();
+        Run(baseline,ToShow);
+        Assert.Equal("redraw: unverified resource redirects after the redraw",baseline.Stop);
+        Assert.DoesNotContain("alpha 200 1",scene.Calls);
+        Assert.Empty(penumbra.Live);
+    }
+
+    [Fact]
     public void AMissingPackagedRedirectRefusesWithCounts()
     {
         // The rebuilt actor reports every packaged path except the skeleton.

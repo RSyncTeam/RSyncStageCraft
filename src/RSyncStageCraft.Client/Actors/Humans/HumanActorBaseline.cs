@@ -488,6 +488,15 @@ public sealed class HumanActorBaseline
     /// <summary>Deletions whose slot did not read back empty (the actor's deletion was not confirmed).</summary>
     public int UnconfirmedDeletions { get; private set; }
 
+    // Slot clearance alone cannot certify provider cleanup.
+    public bool ProviderCleanupFailed { get; private set; }
+
+    private void CleanupFailure(string reason)
+    {
+        ProviderCleanupFailed = true;
+        Stop ??= reason;
+    }
+
     /// <summary>The spawn, on the game thread. True when the actor was built and is waiting to draw.</summary>
     public bool Spawn() => Spawn(null);
 
@@ -996,6 +1005,16 @@ public sealed class HumanActorBaseline
                 }
                 break;
         }
+    }
+
+    // Revoked actors cannot take another progress step while waiting for a release slot.
+    public void HidePendingRelease()
+    {
+        if (actor is not { } current) return;
+        if (!backend.IsAvailable) { Lost("manager unavailable"); return; }
+        if (OwnershipMismatch(current) is { } lost) { Lost(lost); return; }
+        backend.SetAlpha(current.Address, 0f);
+        if (OwnershipMismatch(current) is { } changed) Lost(changed);
     }
 
     /// <summary>Removes the actor, on the game thread. True when it was deleted and its slot read back empty.</summary>
@@ -1743,7 +1762,7 @@ public sealed class HumanActorBaseline
         // An entry's state (locked when applied): the checks are made again between the revert and the lock check. HV-3 and HV-4 unchanged.
         var fresh = owned.Plan is null ? null : new Func<string?>(() => GlamourerChecks(owned));
         if (glamourer?.Revert(owned.GlobalIndex, GlamourerChecks(owned), fresh) is { } glamourerProblem)
-            Stop ??= glamourerProblem;
+            CleanupFailure(glamourerProblem);
         // The object may have changed inside the revert or its lock check. If so, the existing
         // loss handling: forgotten, counted as residue, the collection released by its id only, the index never targeted.
         if (glamourer is not null && OwnershipMismatch(owned) is { } lostInCleanup)
@@ -1758,10 +1777,26 @@ public sealed class HumanActorBaseline
         }
         // The mod and the collection go before the actor they apply to.
         ReleasePenumbra(owned.GlobalIndex);
+        // Provider calls and undraw can re-enter. Never delete a replacement by index.
+        bool StillOwned()
+        {
+            var lost = backend.IsAvailable ? OwnershipMismatch(owned) : "manager unavailable";
+            if (lost is null)
+                return true;
+            actor = null;
+            Residue++;
+            Stop ??= "ownership during teardown: " + lost;
+            return false;
+        }
+        if (!StillOwned())
+            return null;
         backend.DisableDraw(owned.Address);
+        if (!StillOwned())
+            return null;
         backend.DeleteComObject(owned.ComIndex);
         actor = null;
-        var empty = backend.ComObjectByIndex(owned.ComIndex) != owned.Address && backend.ComEntry(owned.ComIndex) != owned.Address;
+        var empty = backend.IsAvailable && backend.ComObjectByIndex(owned.ComIndex) == 0 &&
+            backend.ComEntry(owned.ComIndex) == 0 && backend.IsAvailable;
         if (!empty)
             UnconfirmedDeletions++;
         return empty;
@@ -1834,14 +1869,14 @@ public sealed class HumanActorBaseline
     private void RemoveCustomizePlus()
     {
         if (customizePlus?.Remove() is { } problem)
-            Stop ??= problem;
+            CleanupFailure(problem);
     }
 
     /// <summary>The stage's release; a problem latches a stop (the actor is still deleted).</summary>
     private void ReleasePenumbra(int actorIndex)
     {
         if (penumbra?.Release(actorIndex) is { } problem)
-            Stop ??= "penumbra release: " + problem;
+            CleanupFailure("penumbra release: " + problem);
     }
 
     private static string? Safe(Func<string?> read)

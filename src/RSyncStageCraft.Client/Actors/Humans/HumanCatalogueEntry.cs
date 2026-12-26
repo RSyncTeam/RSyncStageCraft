@@ -239,7 +239,9 @@ public static class HumanCatalogueEntryCodec
             return "invalid manipulations";
         if (entry.Paths is null || entry.Blobs is null || entry.SkeletonSummary is null || entry.Counts is null)
             return "missing data";
-        if (entry.Paths.Count is 0 or > MaximumGamePaths)
+        var stock = entry.Paths.Count==0 && entry.Blobs.Count==0 && entry.Skeleton==null &&
+            entry.Counts.Outside==0 && (entry.Counts.Vanilla>0 || entry.Format==HumanCatalogueEntry.SharedFormat);
+        if (!stock && entry.Paths.Count is 0 or > MaximumGamePaths)
             return "invalid package size";
         var blobs = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var blob in entry.Blobs)
@@ -267,7 +269,7 @@ public static class HumanCatalogueEntryCodec
             else if (!IsStoredGamePath(path.Swap) || string.Equals(path.Swap, path.GamePath, StringComparison.OrdinalIgnoreCase))
                 return "invalid swap";
         }
-        if (redirects == 0)
+        if (!stock && redirects == 0)
             return "no stored file";
         if (used.Count != blobs.Count)
             return "an unused file is listed";

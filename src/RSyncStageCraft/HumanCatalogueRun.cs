@@ -27,7 +27,7 @@ namespace RSyncStageCraft;
 /// <para>A retention journal or marker belonging to this process blocks capture and shared rendering in that
 /// session. Capture shares the five-second unload budget.</para>
 /// </summary>
-internal sealed class HumanCatalogueRun
+internal sealed partial class HumanCatalogueRun
 {
     internal const string LogPrefix = "RSC HV-5 ";
 
@@ -237,6 +237,7 @@ internal sealed class HumanCatalogueRun
     {
         if (shutDown)
             return;
+        TickWaiting();
         string? step;
         bool stepRunning;
         long ticket;
@@ -443,6 +444,7 @@ internal sealed class HumanCatalogueRun
         if (shutDown)
             return;
         shutDown = true;
+        TickWaiting();
         stopping.Cancel();
         try
         {
@@ -949,7 +951,7 @@ internal sealed class HumanCatalogueRun
             }
             var versions = CurrentVersions();
             return new HumanCatalogueReadResult(new HumanCatalogueRead(modDirectory, resources, state, reference, manipulations, race, bodyType,
-                summary, versions, $"{player.ObjectIndex}:{player.Address}:{player.GameObjectId}", profile, absent), null);
+                summary, versions, $"{player.ObjectIndex}:{player.Address}:{player.GameObjectId}", profile, absent) { CapturedJob = locator.JobOf(player) }, null);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {

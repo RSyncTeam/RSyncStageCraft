@@ -80,7 +80,12 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
     private readonly ActorDeleteConfirmation deletion = new();
     private RowTarget? target;
     private bool opening;
-    private bool nearest;
+    private bool renaming;
+    private string draft = "";
+    private Task<Core.Connection.ServerCommandResult>? rename;
+    private string? renameError;
+    private int SortMode => connection.Configuration.SceneSort;
+    private Vector3? distanceOrigin;
     private bool seen;
     private int lastFrame = -2;
     private MainTab tab;
@@ -88,14 +93,31 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
 
     internal void DrawOrder()
     {
-        ImGui.Checkbox("Nearest first", ref nearest);
-        HumanLookControls.ItemTooltip("Sort within each category by distance from you. Applies to all placed lists.");
+        if (rename is { IsCompleted:true } result)
+        {
+            rename=null;
+            renameError=result.IsCompletedSuccessfully
+                ? result.Result.Completed ? null : result.Result.Describe()
+                : "Rename not confirmed. Check Scene here.";
+        }
+        if (renameError!=null) ImGui.TextWrapped(renameError);
+        ImGui.TextUnformatted("Sort");
+        for(var i=0;i<3;i++)
+        {
+            ImGui.SameLine();
+            if(ImGui.RadioButton(i switch { 1=>"Alphabetical",2=>"Nearest first",_=>"Default" }, SortMode==i))
+                connection.SaveScenePreferences(sort:i);
+        }
+        HumanLookControls.ItemTooltip("Sort within each category across all placed lists.");
     }
 
-    internal IReadOnlyList<T> Order<T>(DistanceOrder<T> order, IReadOnlyList<T> items, PlayerPose? player) =>
-        order.Apply(items, nearest ? player?.Position : null, Environment.TickCount64,
+    internal IReadOnlyList<T> Order<T>(DistanceOrder<T> order, IReadOnlyList<T> items, PlayerPose? player, Func<T,string> label)
+    {
+        distanceOrigin=SortMode==2 ? player?.Position : null;
+        return order.Apply(items, distanceOrigin, Environment.TickCount64,
             target != null || ImGui.IsMouseReleased(ImGuiMouseButton.Left) || ImGui.IsMouseDown(ImGuiMouseButton.Left) ||
-            ImGui.IsMouseDown(ImGuiMouseButton.Right));
+            ImGui.IsMouseDown(ImGuiMouseButton.Right), SortMode==1 ? label : null);
+    }
 
     internal void DrawVisibilitySummary()
     {
@@ -170,11 +192,17 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
     internal bool Row(AuthoritativeObjectState state, bool selected, string name, string middle, string right,
         float height, string? tooltip = null)
     {
+        if(distanceOrigin is { } origin && ObjectTransform.TryOf(state,out var transform) &&
+            Vector3.Distance(origin,transform.Position) is var distance && float.IsFinite(distance))
+            middle+=$" · {distance:F1}y";
         // Include any status dot, icon or light swatch drawn at the start of the same list row.
-        if (!opening && ImGui.IsMouseClicked(ImGuiMouseButton.Right) && !ImGui.IsMouseDown(ImGuiMouseButton.Left) &&
+        var editName=ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left) && ObjectNamePatch.OwnedBy(state,connection.Service.SelfUserId);
+        if (!opening && (editName || ImGui.IsMouseClicked(ImGuiMouseButton.Right) && !ImGui.IsMouseDown(ImGuiMouseButton.Left)) &&
             ImGui.IsWindowHovered() && Hovered(height))
         {
             deletion.Disarm();
+            renaming=editName;
+            draft=state.CustomName ?? "";
             target = new(state, name, location()?.Scene, connection.Service.SelfUserId,
                 connection.Service.SessionSerial, connection.History.Generation);
             opening = true;
@@ -182,8 +210,8 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
 
         var highlighted = target?.State == state;
         seen |= highlighted;
-        var clicked = PanelWidgets.Row(target is null ? selected : highlighted, name, middle, right, height,
-            tooltip, actions: true);
+        var clicked = PanelWidgets.Row(target is null ? selected : highlighted, state.CustomName ?? name, middle, right, height,
+            state.CustomName==null ? tooltip : $"{state.CustomName} · {name}\n{tooltip}", actions: true);
         return target is null && clicked;
     }
 
@@ -199,7 +227,7 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
         location()?.Scene, connection.Service.SelfUserId, connection.Service.SessionSerial, connection.History.Generation);
 
     private string? Refusal(RowTarget row) => row.Refusal(connection.Service.Status.IsConnected,
-        connection.EditInFlight || actors.ActionPending || furniture.ActionPending, actors.Humans.Available);
+        connection.EditInFlight || actors.ActionPending || furniture.ActionPending || connection.Service.Scenes.IsTargetBusy(row.State.ObjectId), actors.Humans.Available);
 
     internal void Draw()
     {
@@ -228,6 +256,7 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
         var reason = Refusal(row);
         var offer = connection.History.Offer(row.State);
         ImGui.PushTextWrapPos(0f);
+        if (row.State.CustomName is { } custom) ImGui.TextUnformatted(custom);
         ImGui.TextUnformatted(row.Name);
         if (deletion.Armed is not null)
             ImGui.TextUnformatted(row.Details(player?.Position));
@@ -249,18 +278,41 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
             return;
         }
 
+        if (ObjectNamePatch.OwnedBy(row.State,row.Account) && reason==null && rename==null)
+        {
+            if (!renaming && ImGui.Selectable("Rename…",false,ImGuiSelectableFlags.DontClosePopups)) renaming=true;
+            if (renaming)
+            {
+                ImGui.SetNextItemWidth(-1);
+                var enter=ImGui.InputTextWithHint("##rename","Blank restores default",ref draft,256,ImGuiInputTextFlags.EnterReturnsTrue);
+                var next=string.IsNullOrWhiteSpace(draft) ? null : draft.Trim();
+                if (!ObjectNamePatch.ValidName(next))
+                    ImGui.TextWrapped("Use up to 48 characters without ## or control characters.");
+                else if (ImGui.Button(next==null ? "Reset name" : "Save name") || enter)
+                {
+                    if (Current(row) && Refusal(row)==null && next!=row.State.CustomName)
+                        rename=connection.Service.SubmitAsync(new UpdateObjectRequest(Guid.NewGuid(),
+                            row.State.ObjectId,row.State.Revision,new ObjectNamePatch(row.State.Kind,next)));
+                    Close();
+                    return;
+                }
+                if (ImGui.Button("Cancel")) Close();
+                return;
+            }
+        }
+
         bool Item(RowAction action, string label, string hint)
         {
             var blocked = RowTarget.Block(action, reason, player is not null, offer);
             if (NeedsReveal(row, action)) blocked ??= "Show this furnishing locally before moving it.";
-            if (action == RowAction.Duplicate) blocked ??= furniture.DuplicateBlock(row.State);
+            if (action == RowAction.Duplicate && row.State is not ActorState) blocked ??= furniture.DuplicateBlock(row.State);
             using var disabled = ImRaii.Disabled(blocked is not null);
             var pressed = ImGui.Selectable(label, false, ImGuiSelectableFlags.DontClosePopups);
             HumanLookControls.ItemTooltip(blocked ?? hint);
             return pressed && blocked is null;
         }
 
-        if (row.State is FurnitureState or LightState &&
+        if (row.State is FurnitureState or LightState or ActorState &&
             Item(RowAction.Duplicate, "Duplicate", "Create your own copy in exactly the same place."))
             Execute(row, RowAction.Duplicate);
         else if (Item(RowAction.Move, "Move to me", "Move this object to your character and keep its facing."))
@@ -272,8 +324,12 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
         else
         {
             ImGui.Separator();
-            if (Item(RowAction.Delete, "Delete…", "Confirm removal first. Undo cannot restore a deleted object."))
-                deletion.Arm(row.State.ObjectId, row.Place);
+            var confirm=row.State is not (FurnitureState or LightState) || connection.Configuration.ConfirmPropDeletion;
+            if (Item(RowAction.Delete, confirm ? "Delete…" : "Delete", "Undo cannot restore a deleted object."))
+            {
+                if (confirm) deletion.Arm(row.State.ObjectId, row.Place);
+                else Execute(row,RowAction.Delete,confirmed:true);
+            }
         }
     }
 
@@ -291,7 +347,7 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
         if (!Current(row) || NeedsReveal(row, action) || !RowTarget.Allows(action, confirmed, Refusal(row), player is not null,
                 connection.History.Offer(row.State)))
             return;
-        if (action == RowAction.Duplicate && furniture.DuplicateBlock(row.State) != null) return;
+        if (action == RowAction.Duplicate && row.State is not ActorState && furniture.DuplicateBlock(row.State) != null) return;
         selection.Select(row.State.ObjectId);
         if (selection.Selected != row.State.ObjectId || !Current(row) || Refusal(row) is not null)
             return;

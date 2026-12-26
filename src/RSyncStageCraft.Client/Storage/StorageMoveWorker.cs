@@ -207,6 +207,16 @@ public sealed class StorageMoveWorker
         Reach("marker");
         Directory.CreateDirectory(Path.Combine(staging, "blobs"));
         Directory.CreateDirectory(Path.Combine(staging, "entries"));
+        if (Directory.Exists(Path.Combine(plan.Source,"library-v2")))
+        {
+            foreach (var sub in new[]{"blobs","entries"})
+            {
+                var target = Path.Combine(staging,"library-v2",sub);
+                Directory.CreateDirectory(target);
+                if (!StorageFiles.IsPlainFolder(target) || layout.LinkInPath(target))
+                    throw new StorageMoveException("a library staging folder is linked");
+            }
+        }
         var copied = new List<(string Relative, long Size, string Hash)>(inventory.Count);
         foreach (var relative in inventory)
         {
@@ -236,6 +246,13 @@ public sealed class StorageMoveWorker
             throw new StorageMoveException("the copy has an unreadable entry or an incomplete look");
         if (!SameListing(sourceList, copyList))
             throw new StorageMoveException("the copy does not list as the source does");
+        if (Directory.Exists(Path.Combine(staging,"library-v2")))
+        {
+            var original = HumanCatalogueStore.ListReadOnly(Path.Combine(plan.Source,"library-v2"));
+            var moved = HumanCatalogueStore.ListReadOnly(Path.Combine(staging,"library-v2"));
+            if (!Complete(original) || !Complete(moved) || !SameListing(original,moved))
+                throw new StorageMoveException("the library copy could not be verified");
+        }
         journal = journal with { State = StorageMoveState.Verified };
         StorageFiles.Write(layout.JournalPath, journal);
         Reach("verified");
@@ -322,7 +339,7 @@ public sealed class StorageMoveWorker
     /// <summary>The hash a stored file's name states, or null for a file that is not a stored file.</summary>
     private static string? BlobName(string relative)
     {
-        if (Path.GetDirectoryName(relative) != "blobs")
+        if (Path.GetDirectoryName(relative) != "blobs" && Path.GetDirectoryName(relative) != Path.Combine("library-v2","blobs"))
             return null;
         var name = Path.GetFileNameWithoutExtension(relative);
         return IsHashName(name) ? name : throw new StorageMoveException("a stored file's name is not a hash");
@@ -459,7 +476,22 @@ public sealed class StorageMoveWorker
                 throw new StorageMoveException("a catalogue file is a link");
             found.Add(HumanCatalogueJournal.FileName);
         }
-        foreach (var (folder, pattern) in new[] { ("blobs", "*.blob"), ("entries", "*.json") })
+        var library = Path.Combine(source,"library-v2");
+        if (Directory.Exists(library))
+        {
+            if (!StorageFiles.IsPlainFolder(library) || layout.LinkInPath(library))
+                throw new StorageMoveException("the library is linked");
+            foreach(var child in new DirectoryInfo(library).EnumerateFileSystemInfos())
+            {
+                if (child.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    throw new StorageMoveException("a library item is linked");
+                if (child is FileInfo && child.Name == "library.json") found.Add(Path.Combine("library-v2",child.Name));
+                else if (child is not DirectoryInfo || child.Name is not ("blobs" or "entries"))
+                    throw new StorageMoveException("unresolved library files require review before moving");
+            }
+        }
+        foreach (var (folder, pattern) in new[] { ("blobs", "*.blob"), ("entries", "*.json"),
+            (Path.Combine("library-v2","blobs"),"*.blob"), (Path.Combine("library-v2","entries"),"*.json") })
         {
             var path = Path.Combine(source, folder);
             if (!Directory.Exists(path))
@@ -471,7 +503,7 @@ public sealed class StorageMoveWorker
                 if (StorageFiles.IsLink(new FileInfo(file)))
                     throw new StorageMoveException("a catalogue file is a link");
                 // Every stored file is named by its SHA-256 (checked against its content after the copy).
-                if (folder == "blobs" && !IsHashName(Path.GetFileNameWithoutExtension(file)))
+                if (Path.GetFileName(folder) == "blobs" && !IsHashName(Path.GetFileNameWithoutExtension(file)))
                     throw new StorageMoveException("a stored file's name is not a hash");
                 found.Add(Path.Combine(folder, Path.GetFileName(file)));
             }

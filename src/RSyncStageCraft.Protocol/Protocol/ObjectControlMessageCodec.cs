@@ -182,10 +182,12 @@ public sealed class ObjectControlMessageCodec
             PreviewClearRequest value => value.RequestId == envelope.MessageId,
             CommitClearRequest value => value.RequestId == envelope.MessageId,
             GetRestoreStatusRequest value => value.RequestId == envelope.MessageId,
+            LookRequest value => value.RequestId == envelope.MessageId,
             CommitRestoreRequest value => value.RequestId == envelope.MessageId,
             ImportLayoutRequest value => value.RequestId == envelope.MessageId,
             PreviewClearCompleted value => value.RequestId == envelope.MessageId,
             RestoreStatusCompleted value => value.RequestId == envelope.MessageId,
+            LookReply value => value.RequestId == envelope.MessageId,
             SceneOperationCompleted value => value.RequestId == envelope.MessageId,
             ObjectEventBatchCompletion value => value.RequestId == envelope.MessageId,
             SceneSaveCompletion value => value.RequestId == envelope.MessageId,
@@ -202,10 +204,12 @@ public sealed class ObjectControlMessageCodec
         ObjectProtocolMessageType.PreviewClear => typeof(PreviewClearRequest),
         ObjectProtocolMessageType.CommitClear => typeof(CommitClearRequest),
         ObjectProtocolMessageType.GetRestoreStatus => typeof(GetRestoreStatusRequest),
+        ObjectProtocolMessageType.ChangeLook => typeof(LookRequest),
         ObjectProtocolMessageType.CommitRestore => typeof(CommitRestoreRequest),
         ObjectProtocolMessageType.ImportLayout => typeof(ImportLayoutRequest),
         ObjectProtocolMessageType.PreviewClearCompleted => typeof(PreviewClearCompleted),
         ObjectProtocolMessageType.RestoreStatusCompleted => typeof(RestoreStatusCompleted),
+        ObjectProtocolMessageType.LookCompleted => typeof(LookReply),
         ObjectProtocolMessageType.SceneOperationCompleted => typeof(SceneOperationCompleted),
         ObjectProtocolMessageType.SceneTransaction => typeof(SceneTransaction),
         ObjectProtocolMessageType.CreateObject => typeof(CreateObjectRequest),
@@ -234,9 +238,11 @@ public sealed class ObjectControlMessageCodec
         PreviewClearRequest value => value.IsValid,
         CommitClearRequest value => value.IsValid,
         GetRestoreStatusRequest value => value.IsValid,
+        LookRequest value => value.IsValid,
         CommitRestoreRequest value => value.IsValid,
         PreviewClearCompleted value => value.IsValid,
         RestoreStatusCompleted value => value.IsValid,
+        LookReply value => value.IsValid,
         SceneOperationCompleted value => value.IsValid,
         CreateObjectRequest value => value.IsValid,
         UpdateObjectRequest value => value.IsValid,
@@ -325,6 +331,7 @@ public sealed class ObjectControlMessageCodec
                     new(typeof(ActorTransformPatch), "actorTransform"),
                     new(typeof(ActorControlPatch), "actorControl"), new(typeof(FurnitureTransformPatch), "furnitureTransform"),
                     new(typeof(FurnitureStainPatch), "furnitureStain"),
+                    new(typeof(ObjectNamePatch), "objectName"),
                     new(typeof(LightPointPatch), "lightPoint"),
                     new(typeof(HumanTransformPatch), "humanTransform"),
                     new(typeof(HumanDisplayPatch), "humanDisplay"));
@@ -342,6 +349,8 @@ public sealed class ObjectControlMessageCodec
         options.Converters.Add(new WireEnum<ObjectProtocolMessageType>());
         options.Converters.Add(new WireEnum<ProtocolRejectReason>());
         options.Converters.Add(new WireEnum<SceneOperationKind>());
+        options.Converters.Add(new WireEnum<LookAction>());
+        options.Converters.Add(new WireEnum<LookResult>());
         options.Converters.Add(new WireEnum<RscObjectKind>());
         options.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false));
         return options;

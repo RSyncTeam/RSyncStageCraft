@@ -39,7 +39,9 @@ internal sealed class ActorWindow
     private readonly MainWindowNavigation navigation;
     private (RscUserId? Self, long Session) pickerContext;
     private readonly SceneSearch creatureSearch = new();
-    private string appliedSearch = string.Empty;
+    private string? appliedSearch;
+    private bool favoritesOnly;
+    private int creatureCategory;
     private ActorCatalogEntry[] rows;
     private uint? selectedBase;
     private string? targetMessage;
@@ -47,6 +49,7 @@ internal sealed class ActorWindow
     private volatile ActionFeedback? message;
     private volatile SceneCommandIssue? commandIssue;
     private int pending;
+    private string creatureName = "";
     private readonly HumanActorsSection humans;
     // The one selection, and the list's scroll to a selection made elsewhere.
     private readonly SelectionCoordinator selection;
@@ -75,6 +78,7 @@ internal sealed class ActorWindow
         if (pickerContext != now)
         {
             pickerContext = now;
+            creatureName="";
             humans.ResetPicker();
             selectedBase = null;
             targetMessage = null;
@@ -160,6 +164,14 @@ internal sealed class ActorWindow
     {
         DiscardEdits();
         deletion.Disarm();
+        if (action == RowAction.Duplicate)
+        {
+            if (actor.OwnerId!=connection.Service.SelfUserId || actor.Location==null) return;
+            var copy=new ActorCreatePayload(actor.SceneId,actor.BNpcBaseId,actor.Position,actor.Yaw,actor.Scale,actor.Location)
+            { CopyFrom=actor.ObjectId, CopyRevision=actor.Revision, CustomName=actor.CustomName };
+            Send(connection.Service.SubmitAsync(new CreateObjectRequest(Guid.NewGuid(),copy)),"Creature duplicated.");
+            return;
+        }
         if (action == RowAction.Delete)
         {
             Send(connection.Editor.DeleteAsync(actor), "Deleted the actor.", actor.ObjectId);
@@ -247,23 +259,33 @@ internal sealed class ActorWindow
             ImGui.SetKeyboardFocusHere();
         creatureSearch.Draw("creature-search", "Name, model (m0024) or #row");
         var search = creatureSearch.Query;
-        if (search != appliedSearch)
+        var changed=ImGui.Checkbox("Favorites",ref favoritesOnly);
+        for(int i=0;i<3;i++)
+        {
+            ImGui.SameLine();
+            if(ImGui.RadioButton(i switch {1=>"Monsters",2=>"Demihumans",_=>"All"},creatureCategory==i))
+            { creatureCategory=i; changed=true; }
+        }
+        if (changed || search != appliedSearch)
         {
             appliedSearch = search;
-            rows = connection.ActorCatalog.Search(search).ToArray();
+            rows = connection.ActorCatalog.Search(search)
+                .Where(x=>!favoritesOnly || connection.Configuration.FavoriteCreatures?.Contains(x.BNpcBaseId)==true)
+                .Where(x=>creatureCategory==0 || x.Kind==(creatureCategory==1 ? ActorModelKind.Monster : ActorModelKind.Demihuman))
+                .ToArray();
         }
         ImGui.TextDisabled(rows.Length == 0 ? "No matching creatures." : rows.Length == 1 ? "1 creature" : $"{rows.Length} creatures");
         HumanLookControls.Info("Base-game monsters and demihumans. Search by name, model or row number.");
         using var list = ImRaii.Child("##actor-catalogue", new Vector2(-1, 0), true);
         if (!list.Success)
             return;
-        if (creatureSearch.Changed)
+        if (changed || creatureSearch.Changed)
             ImGui.SetScrollY(0);
         VirtualList.Draw(rows.Length, CatalogueRow, index =>
         {
             var row = rows[index];
             using var id = ImRaii.PushId(row.BNpcBaseId.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            if (PanelWidgets.Row(selectedBase == row.BNpcBaseId, row.DisplayName, string.Empty, $"#{row.BNpcBaseId}",
+            if (PanelWidgets.Row(selectedBase == row.BNpcBaseId, (connection.Configuration.FavoriteCreatures?.Contains(row.BNpcBaseId)==true ? "* " : "")+row.DisplayName, string.Empty, $"#{row.BNpcBaseId}",
                     CatalogueRow, $"{row.DisplayName} · {row.Label}"))
             {
                 selectedBase = row.BNpcBaseId;
@@ -290,6 +312,12 @@ internal sealed class ActorWindow
         var name = connection.ActorCatalog.TryGet(baseId, out var entry) ? entry.DisplayName : chosen.KindName;
         ImGui.TextUnformatted($"Selected: {name} (#{baseId})");
         HumanLookControls.Info($"{chosen.KindName} · {chosen.ModelCode} · #{baseId}");
+        ImGui.SameLine();
+        if(ImGui.SmallButton(connection.Configuration.FavoriteCreatures?.Contains(baseId)==true ? "Unfavorite" : "Favorite"))
+        {
+            connection.ToggleCreatureFavorite(baseId);
+            appliedSearch=null;
+        }
 
         var target = pose()?.NewPlacement(here);
         var blocked = PlaceBlock.Reason(connected, target is not null, null,
@@ -299,10 +327,15 @@ internal sealed class ActorWindow
         blocked ??= coexistence;
         using (ImRaii.Disabled(blocked is not null || Volatile.Read(ref pending) > 0))
         {
-            if (ImGui.Button("Place creature") && target is { } placement)
+            ImGui.InputTextWithHint("##creatureName","Shared name (optional)",ref creatureName,256);
+            var proposed=creatureName;
+            var label=string.IsNullOrWhiteSpace(proposed) ? null : proposed.Trim();
+            if (!ObjectNamePatch.ValidName(label))
+                ImGui.TextColored(Bad,"Choose up to 48 characters without ## or control characters.");
+            else if (ImGui.Button("Place creature") && target is { } placement)
             {
-                Send(connection.Editor.PlaceActorAsync(here, baseId, placement.Position, placement.Rotation),
-                    $"Placed {name}.");
+                Send(connection.Editor.PlaceActorAsync(here, baseId, placement.Position, placement.Rotation, customName:label),
+                    $"Placed {name}.", submittedName:proposed);
             }
         }
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
@@ -342,8 +375,8 @@ internal sealed class ActorWindow
             var selected = selection.Selected;
             var activeHuman = humanRows.FirstOrDefault(h => h.ObjectId == selected);
             var activeCreature = placed.FirstOrDefault(a => a.ObjectId == selected);
-            var name = activeHuman is not null ? connection.HumanLooks.NameOf(activeHuman.AppearanceBundleId)
-                : activeCreature is not null ? NameOf(activeCreature) : null;
+            var name = activeHuman is not null ? activeHuman.CustomName ?? SceneHere.HumanLabel(activeHuman)
+                : activeCreature is not null ? activeCreature.CustomName ?? NameOf(activeCreature) : null;
             if (name is not null && !placedSearch.Matches(name, activeHuman is not null ? "Human" : NonHumanKind)
                 && PanelWidgets.Reveal(name, "actors-here"))
             {
@@ -351,8 +384,8 @@ internal sealed class ActorWindow
                 follow.Recheck();
             }
             humanRows = humanRows.Where(actor =>
-                placedSearch.Matches(connection.HumanLooks.NameOf(actor.AppearanceBundleId), "Human")).ToArray();
-            placed = placed.Where(actor => placedSearch.Matches(NameOf(actor), NonHumanKind)).ToArray();
+                placedSearch.Matches(SceneHere.HumanLabel(actor), "Human") || actor.CustomName is { } label && placedSearch.Matches(label)).ToArray();
+            placed = placed.Where(actor => placedSearch.Matches(NameOf(actor), NonHumanKind) || actor.CustomName is { } label && placedSearch.Matches(label)).ToArray();
         }
         var lines = humanRows.Count + placed.Length;
         if (lines > 0 && lines < total)
@@ -367,8 +400,8 @@ internal sealed class ActorWindow
         }
 
         var player = pose();
-        humanRows = menu.Order(humanOrder, humanRows, player);
-        placed = (ActorState[])menu.Order(creatureOrder, placed, player);
+        humanRows = menu.Order(humanOrder, humanRows, player, h=>h.CustomName ?? SceneHere.HumanLabel(h));
+        placed = (ActorState[])menu.Order(creatureOrder, placed, player, a=>a.CustomName ?? NameOf(a));
         var self = connection.Service.SelfUserId;
         // Five rows, scrolling beyond five, virtualized; humans first, then non-humans.
         var pitch = PlacedRow + ImGui.GetStyle().ItemSpacing.Y;
@@ -652,12 +685,13 @@ internal sealed class ActorWindow
 
     private static Vector3 PositionOf(ActorState actor) => new(actor.Position.X, actor.Position.Y, actor.Position.Z);
 
-    private void Send(Task<ServerCommandResult> command, string? success, RscObjectId? target = null)
+    private void Send(Task<ServerCommandResult> command, string? success, RscObjectId? target = null, string? submittedName=null)
     {
         Interlocked.Increment(ref pending);
         _ = command.ContinueWith(task =>
         {
             var result = task.IsCompletedSuccessfully ? task.Result : null;
+            if(result?.Completed==true && submittedName!=null) Interlocked.CompareExchange(ref creatureName,"",submittedName);
             var issue = SceneCommandIssue.For(result, target);
             commandIssue = issue;
             message = ActionFeedback.Create(issue?.Text ?? (result?.Completed == true ? success : "Cancelled."),

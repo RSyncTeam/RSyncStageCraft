@@ -50,7 +50,7 @@ public sealed class ScenePhaseBTests
     private static object[] Load()
     {
         var path = Path.Combine(Protocol8GoldenFixtures.Folder(), "..", "..", "..",
-            "RSyncStageCraft.Client.Tests", "Fixtures", "ServerDev-Protocol9.jsonl");
+            "RSyncStageCraft.Client.Tests", "Fixtures", "ServerDev-Protocol10.jsonl");
         var codec = new ObjectControlMessageCodec();
         var rows = File.ReadLines(path).Select(line =>
         {

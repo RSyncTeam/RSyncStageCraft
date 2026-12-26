@@ -43,6 +43,9 @@ public sealed class LayoutManagementTests
         Assert.Same(b, order.Apply(rows, Vector3.Zero, 310, false)[0]);
         Assert.Same(moved, order.Apply(rows, new(6, 0, 0), 600, false)[0]);
         Assert.Same(rows, order.Apply(rows, null, 700, false));
+        Assert.Equal(new AuthoritativeObjectState[] { moved,b,light },
+            order.Apply(rows,null,701,false,item=>item==moved ? "alpha" : item==light ? "A" : "Bravo"));
+        Assert.Same(rows,order.Apply(rows,null,702,false));
     }
 
     [Fact]

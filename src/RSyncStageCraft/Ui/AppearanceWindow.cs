@@ -27,6 +27,7 @@ internal sealed class AppearanceWindow
     private readonly Action<string>? log;
     // The human-look controls, separated from the removed debug test panel.
     private readonly HumanLookControls humanLooks = new();
+    private readonly AppearanceLibraryPanel library = new();
     // Each listed bundle's manifest format (immutable per bundle id), read with AllowHumanPackages.
     private readonly Dictionary<ContentHash, int> formats = [];
     // The HV-6 run's count of ended uploads last seen (null until first seen).
@@ -112,10 +113,37 @@ internal sealed class AppearanceWindow
                 suppressOldResult = false;
             uploadsSeen = ended;
         }
-        Refresh();
+        library.Enter(connection.HumanAppearanceDebug);
     }
 
     internal void Draw()
+    {
+        library.Draw(connection.HumanAppearanceDebug);
+    }
+
+    internal void DrawUsageOnly()
+    {
+        if(!connection.Service.Status.IsConnected || connection.Appearance is not { } authoring) return;
+        using var disabled=ImRaii.Disabled(Busy);
+        if(ImGui.Button("View server usage"))
+        {
+            usage=null;
+            Run(authoring,"Checking server usage",ct=>authoring.Client.GetUsageAsync(ct),result=>
+            {
+                usage=result.Usage;
+                if(result.Usage==null) message.Set(result.Result.Message);
+            });
+        }
+        if(usage is { } current)
+        {
+            ImGui.TextWrapped($"{AppearanceCaptureText.Size(current.UsedBytes)} of {AppearanceCaptureText.Size(current.QuotaBytes)} on server · {current.Entries} of {current.EntryLimit} looks");
+            PanelWidgets.Usage("##server",current.UsedBytes,current.QuotaBytes);
+        }
+        else if(Busy) ImGui.TextDisabled("Checking server usage...");
+        else if(message.Text is { } text) ImGui.TextWrapped(text);
+    }
+
+    private void DrawLegacyCatalogue()
     {
         ProcessCompletions();
         if (connection.Appearance is not { } authoring)
@@ -205,6 +233,7 @@ internal sealed class AppearanceWindow
 
     internal void Disarm()
     {
+        library.Disarm();
         deletion.Disarm();
         humanLooks.Disarm();
     }

@@ -178,7 +178,7 @@ public sealed class ServerConnectionServiceTests
     [Fact]
     public async Task SceneProtocol9RecognizedVersionRefusalShowsUpdateWithoutRetry()
     {
-        const string update = "Update RSyncStageCraft to Protocol 9.";
+        const string update = "Update RSyncStageCraft to Protocol 10.";
         var settings = new Settings(Endpoint, Key, enabled: true);
         var connects = 0;
         await using var service = new ServerConnectionService(

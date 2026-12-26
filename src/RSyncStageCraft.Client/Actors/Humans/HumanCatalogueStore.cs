@@ -788,7 +788,7 @@ public sealed class HumanCatalogueStore
             try
             {
                 var info = new FileInfo(file);
-                if (info.Length <= HumanCatalogueEntryCodec.MaximumEntryBytes)
+                if (!info.Attributes.HasFlag(FileAttributes.ReparsePoint) && info.Length <= HumanCatalogueEntryCodec.MaximumEntryBytes)
                     entry = HumanCatalogueEntryCodec.TryParse(File.ReadAllBytes(file), out _);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

@@ -44,6 +44,7 @@ public sealed record HumanCatalogueRead(
     HumanCatalogueProfileRead? Profile = null,
     string? ProfileAbsent = null)
 {
+    public uint? CapturedJob { get; init; }
     /// <summary>Never the read data.</summary>
     public override string ToString() => $"catalogue read ({Resources.Count} resource entries)";
 }
@@ -122,6 +123,7 @@ public static class HumanCataloguePlanner
         }
 
         int vanilla = 0, outside = 0;
+        var stockModel=false;
         var swaps = new SortedDictionary<string, string>(StringComparer.Ordinal);
         var redirects = new SortedDictionary<string, SortedSet<string>>(StringComparer.Ordinal);
         var groupLocal = new SortedDictionary<string, SortedSet<string>>(StringComparer.Ordinal);
@@ -140,6 +142,7 @@ public static class HumanCataloguePlanner
                     if (string.Equals(gamePath, entry.ActualPath, StringComparison.OrdinalIgnoreCase))
                     {
                         vanilla++;
+                        stockModel |= HumanActorPenumbraPackage.StockModel(gamePath);
                         continue;
                     }
                     if (AppearanceCapturePlanner.IsGroupPath(gamePath, out var member))
@@ -277,7 +280,7 @@ public static class HumanCataloguePlanner
                 return (null, $"one game path has two different sources ({Shown(gamePath)})");
             paths.Add(new HumanCataloguePath(gamePath, null, target));
         }
-        if (blobOf.Count == 0)
+        if (blobOf.Count == 0 && (!stockModel || swaps.Count!=0 || outside!=0))
             return (null, $"no file beneath the mod folder is redirected ({outside} left out), so there is nothing to store");
         if (paths.Count > HumanCatalogueEntryCodec.MaximumGamePaths)
             return (null, $"the package has {paths.Count} game paths; at most {HumanCatalogueEntryCodec.MaximumGamePaths} may be stored");
@@ -323,6 +326,7 @@ public static class HumanCataloguePlanner
             sha.AppendData(bytes);
         }
         Add(read.PlayerObject);
+        Add(read.CapturedJob?.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Add(read.ModDirectory);
         foreach (var entry in read.Resources.OrderBy(entry => entry.ActualPath, StringComparer.Ordinal))
         {
@@ -517,7 +521,7 @@ public static class HumanCatalogueCapture
         CancellationToken cancellationToken,
         bool withProfile = false,
         bool currentProfile = false,
-        HumanBc7Context? bc7 = null)
+        HumanBc7Context? bc7 = null, bool requireComplete = false)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(read);
@@ -558,6 +562,9 @@ public static class HumanCatalogueCapture
         var (plan, planRefusal) = await HumanCataloguePlanner.PlanAsync(snapshot, identity, cancellationToken).ConfigureAwait(false);
         if (plan is null)
             return Refuse(planRefusal!);
+
+        if (requireComplete && plan.Counts.Outside != 0)
+            return Refuse("Some appearance files are outside the active mod folder.");
 
         // The whole capture must fit before anything is copied. The entry's
         // size is estimated generously (every text's UTF-8 bytes twice over, for

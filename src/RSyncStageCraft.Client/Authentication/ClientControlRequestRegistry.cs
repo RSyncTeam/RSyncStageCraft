@@ -16,7 +16,7 @@ public readonly record struct ClientControlRequestLimits(int MaximumPending, int
 public enum ClientControlRequestKind
 {
     CreateObject, UpdateObject, DeleteObject, Snapshot, Events, SaveScene, ReadScene,
-    PreviewClear, CommitClear, GetRestoreStatus, CommitRestore, ImportLayout,
+    PreviewClear, CommitClear, GetRestoreStatus, CommitRestore, ImportLayout, ChangeLook,
 }
 
 public enum ClientControlRequestRegistrationStatus
@@ -318,6 +318,9 @@ internal sealed class ClientControlRequestRegistry
             {
                 case PreviewClearCompleted:
                     if (receipt.Kind != ClientControlRequestKind.PreviewClear) return new(ClientControlResponseStatus.WrongResponse);
+                    break;
+                case LookReply:
+                    if (receipt.Kind != ClientControlRequestKind.ChangeLook) return new(ClientControlResponseStatus.WrongResponse);
                     break;
                 case RestoreStatusCompleted:
                     if (receipt.Kind != ClientControlRequestKind.GetRestoreStatus) return new(ClientControlResponseStatus.WrongResponse);

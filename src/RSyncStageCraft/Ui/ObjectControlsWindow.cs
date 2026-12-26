@@ -191,9 +191,9 @@ internal sealed class ObjectControlsWindow : Window
             : selection.SelectedIsHuman
                 ? connection.Runtime.HumanActors.Read().Humans.FirstOrDefault(candidate => candidate.ObjectId == target)
                 : StateOf(target);
-        var name = selectedState switch
+        var name = selectedState?.CustomName ?? selectedState switch
         {
-            HumanActorState human => connection.HumanLooks.NameOf(human.AppearanceBundleId),
+            HumanActorState human => SceneHere.HumanLabel(human),
             ActorState actor => connection.ActorCatalog.TryGet(actor.BNpcBaseId, out var entry)
                 ? entry.DisplayName : $"Creature #{actor.BNpcBaseId}",
             FurnitureState item => connection.Resolver.Catalog.Find(item.FurnitureIdentity).Row?.Name ?? item.FurnitureIdentity,

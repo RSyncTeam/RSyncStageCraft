@@ -105,9 +105,9 @@ public sealed class ReleaseDebugSeparationTests
     {
         // Nothing outside Core sets the host's development switch; the plugin
         // passes it once, through DevelopmentBuild, at composition.
-        Assert.Empty(Plugin.Callers(target =>
-                target.Type == "RSyncStageCraft.Core.Actors.ActorLocalObjectHost" && target.Name == "set_DevelopmentToolsEnabled")
-            .Where(caller => !caller.Type.StartsWith("RSyncStageCraft.Core.", StringComparison.Ordinal)));
+        Assert.DoesNotContain(Plugin.Callers(target =>
+                target.Type == "RSyncStageCraft.Core.Actors.ActorLocalObjectHost" && target.Name == "set_DevelopmentToolsEnabled"),
+            caller => !caller.Type.StartsWith("RSyncStageCraft.Core.", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -623,6 +623,7 @@ public sealed class ReleaseDebugSeparationTests
             new("RSyncStageCraft.Adapters.DalamudAppearancePlayerLocator", "LocalPlayer"),
             new("RSyncStageCraft.Adapters.DalamudAppearancePlayerLocator", "IsStill"),
             new("RSyncStageCraft.Adapters.DalamudAppearancePlayerLocator", "CharacterRace"),
+            new("RSyncStageCraft.Adapters.DalamudAppearancePlayerLocator", "JobOf"),
             new(Hv2PenumbraType, ".ctor"),
             new(Hv2PenumbraType, "MetaManipulations"),
             new(Hv3GlamourerType, ".ctor"),
@@ -890,8 +891,8 @@ public sealed class ReleaseDebugSeparationTests
         Assert.True(Plugin.HasField("RSyncStageCraft.Ui.PluginUi", "humanGizmoOverlay"));
         Assert.True(Plugin.HasMethod(Hv6RunType, "PlaceLookAsync"));
         Assert.True(Plugin.HasMethod(Hv6RunType, "get_HostStatus"));
-        foreach (var text in new[] { "Place actor", "Human", "Creature", "Place human", "Upload & Publish", "Use in Actors", "Refresh##human-looks",
-                     "Save as human look", "Load saved looks" })
+        foreach (var text in new[] { "Place actor", "Human", "Creature", "Spawn from my appearance", "Spawn from saved appearance",
+                     "Sync my appearance", "Apply saved appearance", "Replace appearance", "Refresh saved appearances", "Save My Appearance" })
             Assert.True(Plugin.UserStrings.Contains(text), text);
         // Neither build includes "(Debug)" section titles or the title "Place a human".
         // Upload & Publish replaced the "Upload entry" button in both builds.
@@ -1371,8 +1372,9 @@ public sealed class ReleaseDebugSeparationTests
             target.Type.StartsWith("Penumbra.", StringComparison.Ordinal) || target.Type.StartsWith("Glamourer.", StringComparison.Ordinal) ||
             target.Type.StartsWith("CustomizePlus", StringComparison.Ordinal) ||
             target.Name is "ActiveProfile" or "SkeletonBoneNames" or "GetStateJson" or "StateJson" or "ReadNow" or "CaptureAsync");
-        // The Actors tab's sends go through the run's three senders, and the gizmo is built only with the run's transform sender.
-        Assert.Contains(calls, target => target.Type == Hv6RunType && target.Name == "PlaceLookAsync");
+        // New sharing commands use the coordinated catalogue task, never a manual published bundle.
+        Assert.Contains(calls, target => target.Type == Hv5RunType && target.Name == "StartActor");
+        Assert.DoesNotContain(calls, target => target.Name is "PlaceLookAsync" or "ReplaceLookAsync" or "SpawnLookAsync" or "StageAsync");
         Assert.Contains(calls, target => target.Type == Hv6RunType && target.Name == "DeleteHumanAsync");
         Assert.Contains(Plugin.ReferenceCallers(target => target.Type == Hv6RunType && target.Name == "SendTransformAsync"),
             caller => caller.Type == "RSyncStageCraft.PluginConnection" && caller.Name == ".ctor");
@@ -1415,8 +1417,15 @@ public sealed class ReleaseDebugSeparationTests
         // They live in the human-look controls, separated from the removed test panel.
         const string controls = "RSyncStageCraft.Ui.HumanLookControls";
         const string window = "RSyncStageCraft.Ui.AppearanceWindow";
-        Assert.Contains(Plugin.Callers(target => target.Type == controls && target.Name == "Draw"),
+        const string panel = "RSyncStageCraft.Ui.AppearanceLibraryPanel";
+        Assert.Contains(Plugin.Callers(target => target.Type == panel && target.Name == "Draw"),
             caller => caller.Type == window && caller.Name == "Draw");
+        Assert.DoesNotContain(Plugin.CalledBy(caller => caller.Type == window && caller.Name == "Draw"),
+            target => target.Type == controls || target.Name == "DrawLegacyCatalogue");
+        Assert.Contains(Plugin.Callers(target => target.Type == Hv5RunType && target.Name == "StartLibrary"),
+            caller => caller.Type.StartsWith(panel,StringComparison.Ordinal));
+        Assert.DoesNotContain(Plugin.CalledBy(caller => caller.Type.StartsWith(panel,StringComparison.Ordinal)),
+            target => target.Name is "RequestStep" or "UploadAsync" or "PublishAsync");
         var steps = Plugin.Callers(target => target.Type == Hv5RunType && target.Name == "RequestStep").ToArray();
         Assert.Contains(steps, caller => caller.Type == controls && caller.Name == "DrawSave");
         Assert.Contains(steps, caller => caller.Type == controls && caller.Name == "DrawUpload");
@@ -1486,9 +1495,13 @@ public sealed class ReleaseDebugSeparationTests
         var callers = Plugin.Callers(target => target.Type == Hv5RunType && target.Name == "RequestStep").ToArray();
         Assert.NotEmpty(callers);
         Assert.All(callers, caller => Assert.Equal(panel, caller.Type));
-        Assert.Contains(Plugin.Callers(target => target.Type == panel && target.Name == "Draw"),
+        const string active = "RSyncStageCraft.Ui.AppearanceLibraryPanel";
+        Assert.Contains(Plugin.Callers(target => target.Type == active && target.Name == "Draw"),
             caller => caller.Type == "RSyncStageCraft.Ui.AppearanceWindow" && caller.Name == "Draw");
-        var calls = Plugin.CalledBy(caller => caller.Type == panel).ToArray();
+        Assert.DoesNotContain(Plugin.Callers(target => target.Type == panel && target.Name == "Draw"),
+            caller => caller.Type == "RSyncStageCraft.Ui.AppearanceWindow" && caller.Name == "Draw");
+        var calls = Plugin.CalledBy(caller => caller.Type == panel || caller.Type.StartsWith(active,StringComparison.Ordinal)).ToArray();
+        Assert.Contains(calls,target=>target.Type==Hv5RunType && target.Name=="StartLibrary");
         Assert.DoesNotContain(calls, target => target.Type == Hv1NativeType || target.Type.StartsWith("Penumbra.", StringComparison.Ordinal) ||
             target.Type.StartsWith("Glamourer.", StringComparison.Ordinal) || target.Type.StartsWith("CustomizePlus", StringComparison.Ordinal) ||
             target.Name is "CaptureAsync" or "PlaceHumanAsync" or "SetHumanTransformAsync" or "DeleteAsync" or
@@ -2110,9 +2123,9 @@ public sealed class ReleaseDebugSeparationTests
     {
         // RequestStep takes the catalogue lease. Run checks it before starting the task and Tick releases it.
         // The probe: taken in OnCommand, checked in Refusal (Request and Begin) and again in Begin at the spawn, released in Tick and when startup is abandoned.
-        Assert.Equal(Sorted([new MethodName(Hv5RunType, "RequestStep"), new MethodName(WeaponProbeRunType, "OnCommand")]),
+        Assert.Equal(Sorted([new MethodName(Hv5RunType, "RequestStep"), new MethodName(Hv5RunType, "StartActor"), new MethodName(Hv5RunType, "StartLibrary"), new MethodName(WeaponProbeRunType, "OnCommand")]),
             CallersOf(WeaponProbeAdmissionType, "TryEnter"));
-        Assert.Equal(Sorted([new MethodName(Hv5RunType, "Run"), new MethodName(WeaponProbeRunType, "Begin"), new MethodName(WeaponProbeRunType, "Refusal")]),
+        Assert.Equal(Sorted([new MethodName(Hv5RunType, "Run"), new MethodName(Hv5RunType, "StartActor"), new MethodName(Hv5RunType, "StartLibrary"), new MethodName(WeaponProbeRunType, "Begin"), new MethodName(WeaponProbeRunType, "Refusal")]),
             CallersOf(WeaponProbeAdmissionType, "IsHeldBy"));
         Assert.Equal(Sorted([new MethodName(Hv5RunType, "Tick"), new MethodName(WeaponProbeRunType, "AbandonStartup"), new MethodName(WeaponProbeRunType, "Tick")]),
             CallersOf(WeaponProbeAdmissionType, "ReleaseIfIdle"));

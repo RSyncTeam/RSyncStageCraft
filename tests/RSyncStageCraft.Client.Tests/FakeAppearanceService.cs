@@ -152,7 +152,8 @@ internal sealed class FakeAppearanceService(long quotaBytes = long.MaxValue, int
             return Error(HttpStatusCode.NotFound, "notFound");
         if (account is null)
             return Error(HttpStatusCode.Unauthorized, "unauthorized");
-        if (uri.Query.Length > 0)
+        if (uri.Query.Length > 0 && !(AcceptHumanPackages && uri.Query=="?actorStage=1" &&
+            request.Method==HttpMethod.Post && Relative(request)=="bundles"))
             return Error(HttpStatusCode.BadRequest, "unsupported");
 
         var parts = Relative(request).Split('/');
@@ -207,7 +208,7 @@ internal sealed class FakeAppearanceService(long quotaBytes = long.MaxValue, int
             var missing = manifest.Blobs.Select(blob => blob.Hash).Distinct().Where(hash => !mine.Contains(hash)).ToList();
             if (missing.Count > 0)
             {
-                return Json(HttpStatusCode.Conflict, writer =>
+                var reply=Json(HttpStatusCode.Conflict, writer =>
                 {
                     writer.WriteString("code", "missingBlobs");
                     writer.WriteStartArray("missing");
@@ -215,6 +216,8 @@ internal sealed class FakeAppearanceService(long quotaBytes = long.MaxValue, int
                         writer.WriteStringValue(hash.Value);
                     writer.WriteEndArray();
                 });
+                reply.Headers.Add("X-RSC-Stage-Generation","0123456789abcdef0123456789abcdef");
+                return reply;
             }
             entries[manifest.BundleId] = new Entry(account, manifest, Epoch.AddMinutes(created++));
             return Json(HttpStatusCode.Created, writer => writer.WriteString("bundleId", manifest.BundleId.Value));

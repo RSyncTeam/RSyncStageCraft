@@ -381,6 +381,7 @@ public sealed class ReceiverControlIngress : IReceiverActorSessionRuntime
             case SceneReadCompletion:
             case PreviewClearCompleted:
             case RestoreStatusCompleted:
+            case LookReply:
             case SceneOperationCompleted:
             case ObjectMutationCompletion:
             case ObjectSnapshotCompletion:

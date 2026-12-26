@@ -156,13 +156,14 @@ public sealed class AppearanceTransferClient : IDisposable
         CancellationToken cancellationToken = default,
         Action<AppearanceUploadPhase>? phase = null,
         Action<int>? missing = null,
-        Action<AppearanceUploadProgress>? progress = null)
+        Action<AppearanceUploadProgress>? progress = null, bool actorStage = false, Func<ServerConnectionSettings,bool>? authorized = null, Action<long>? estimate = null,
+        Guid? requiredStage=null, Action<Guid>? stagedAt=null)
     {
         // Foreground operations wait only for the background worker to release its current file.
         using var storageActivity = await StorageActivityGate.Shared.EnterAsync(cancellationToken).ConfigureAwait(false);
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(sources);
-        if (Prepare() is not { } target)
+        if (Prepare(actorStage ? authorized : null) is not { } target)
             return new(AppearanceTransferStatus.Disabled);
         if (cancellationToken.IsCancellationRequested)
             return new(AppearanceTransferStatus.Cancelled);
@@ -171,17 +172,33 @@ public sealed class AppearanceTransferClient : IDisposable
         // A commit, once sent, is never cancelled: the server could commit while
         // the client reported "cancelled". Cancellation is honoured before it.
         phase?.Invoke(AppearanceUploadPhase.CheckingServer);
-        var first = await CommitAsync(target, manifest, query, CancellationToken.None).ConfigureAwait(false);
+        if (actorStage && (replaces != null || manifest.Human == null || authorized == null))
+            return new(AppearanceTransferStatus.Disabled);
+        var commitQuery = actorStage ? "?actorStage=1" : query;
+        Guid? generation=null;
+        if (actorStage && requiredStage!=null) target=target with {StageGeneration=requiredStage};
+        var first = await CommitAsync(target, manifest, commitQuery, CancellationToken.None,
+            actorStage ? value=>generation=value : null).ConfigureAwait(false);
+        if(actorStage && generation is { } observed)
+        {
+            if(requiredStage!=null && observed!=requiredStage) return new(AppearanceTransferStatus.InvalidResponse);
+            stagedAt?.Invoke(observed);
+        }
         if (first.Result is not { Status: AppearanceTransferStatus.MissingBlobs })
         {
             // HV-6's counts: nothing was missing when the first commit already succeeded.
-            if (first.Result.Succeeded)
-                missing?.Invoke(0);
+            if (first.Result.Succeeded) { missing?.Invoke(0); estimate?.Invoke(0); }
             return first.Result;
         }
+        var blobs = manifest.Blobs.ToDictionary(blob => blob.Hash);
+        if(actorStage)
+        {
+            if(generation==null) return new(AppearanceTransferStatus.InvalidResponse);
+            target=target with { StageGeneration=generation };
+        }
+        estimate?.Invoke(first.Missing.Sum(hash=>blobs[hash].Size));
         missing?.Invoke(first.Missing.Count);
         phase?.Invoke(AppearanceUploadPhase.UploadingFiles);
-        var blobs = manifest.Blobs.ToDictionary(blob => blob.Hash);
         var index = 0;
         foreach (var hash in first.Missing)
         {
@@ -201,7 +218,7 @@ public sealed class AppearanceTransferClient : IDisposable
         if (cancellationToken.IsCancellationRequested)
             return new(AppearanceTransferStatus.Cancelled);
         phase?.Invoke(AppearanceUploadPhase.Finishing);
-        var second = await CommitAsync(target, manifest, query, CancellationToken.None).ConfigureAwait(false);
+        var second = await CommitAsync(target, manifest, commitQuery, CancellationToken.None).ConfigureAwait(false);
         return second.Result;
     }
 
@@ -1009,6 +1026,8 @@ public sealed class AppearanceTransferClient : IDisposable
             {
                 var length = new FileInfo(envelopePath).Length;
                 report?.Invoke(AppearanceUploadFileStage.Sending, 0, length);
+                if (target.StillAuthorized?.Invoke()==false)
+                    return new AppearanceTransferResult(AppearanceTransferStatus.Disabled);
                 using var request = Request(target, HttpMethod.Put, $"blobs/{blob.Hash.Value}{query}");
                 request.Content = new OneShotFileContent(envelopePath, length, watchdog, () => Hook("upload"),
                     report is null
@@ -1096,9 +1115,11 @@ public sealed class AppearanceTransferClient : IDisposable
     }
 
     private async Task<(AppearanceTransferResult Result, IReadOnlyList<ContentHash> Missing)> CommitAsync(
-        Target target, AppearanceBundleManifest manifest, string query, CancellationToken cancellationToken) =>
+        Target target, AppearanceBundleManifest manifest, string query, CancellationToken cancellationToken, Action<Guid>? onGeneration=null) =>
         await GuardAsync<(AppearanceTransferResult, IReadOnlyList<ContentHash>)>(cancellationToken, async watchdog =>
         {
+            if (target.StillAuthorized?.Invoke()==false)
+                return (new AppearanceTransferResult(AppearanceTransferStatus.Disabled),Array.Empty<ContentHash>());
             using var request = Request(target, HttpMethod.Post, "bundles" + query);
             request.Content = new WatchedBytesContent(manifest.CanonicalBytes, watchdog);
             using var response = await SendAsync(request, watchdog).ConfigureAwait(false);
@@ -1107,6 +1128,14 @@ public sealed class AppearanceTransferClient : IDisposable
             if (response.StatusCode != HttpStatusCode.Conflict)
                 return (await FailureAsync(response, watchdog).ConfigureAwait(false), Array.Empty<ContentHash>());
             var body = await ReadBoundedAsync(response, CommitAnswerBytes, watchdog).ConfigureAwait(false);
+            if(onGeneration!=null)
+            {
+                if(!response.Headers.TryGetValues("X-RSC-Stage-Generation",out var headers) ||
+                    headers.Take(2).ToArray() is not [var raw] ||
+                    !Guid.TryParseExact(raw,"N",out var parsed) || parsed==Guid.Empty)
+                    return (new AppearanceTransferResult(AppearanceTransferStatus.InvalidResponse),Array.Empty<ContentHash>());
+                onGeneration(parsed);
+            }
             var (code, missing) = ParseConflict(body, manifest);
             if (code == "missingBlobs" && missing is { Count: > 0 })
                 return (new AppearanceTransferResult(AppearanceTransferStatus.MissingBlobs, code), missing);
@@ -1252,18 +1281,21 @@ public sealed class AppearanceTransferClient : IDisposable
     /// The derived base address and the key, only when the user has the
     /// connection enabled and every check passes; otherwise nothing is sent.
     /// </summary>
-    private Target? Prepare()
+    private Target? Prepare(Func<ServerConnectionSettings,bool>? authorized=null)
     {
         var current = settings();
         if (current is null || !current.Enabled || AppearanceEndpoint.TryDerive(current.Endpoint) is not { } address ||
-            !current.HasWellFormedAccessKey)
+            !current.HasWellFormedAccessKey || authorized?.Invoke(current) == false)
             return null;
-        return new Target(address, current.AccessKey);
+        return new Target(address, current.AccessKey, authorized==null ? null : ()=>authorized(current));
     }
 
     private static HttpRequestMessage Request(Target target, HttpMethod method, string relative)
     {
         var request = new HttpRequestMessage(method, new Uri(target.Address, relative));
+        request.Headers.Add("X-RSC-Protocol", Protocol.ProtocolConstants.CurrentVersion.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        if(target.StageGeneration is { } generation)
+            request.Headers.Add("X-RSC-Stage-Generation",generation.ToString("N"));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", target.Key);
         return request;
     }
@@ -1283,8 +1315,9 @@ public sealed class AppearanceTransferClient : IDisposable
         }
     }
 
-    private sealed record Target(Uri Address, string Key)
+    private sealed record Target(Uri Address, string Key, Func<bool>? StillAuthorized=null)
     {
+        public Guid? StageGeneration { get; init; }
         public override string ToString() => Address.ToString();
     }
 

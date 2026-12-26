@@ -68,6 +68,10 @@ public enum HumanModRemoval
 public sealed record HumanActorPenumbraPackage(
     IReadOnlyDictionary<string, string> Paths, int Redirects, int Swaps, int Vanilla, int Outside)
 {
+    internal static bool StockModel(string path) =>
+        (path.StartsWith("chara/human/",StringComparison.OrdinalIgnoreCase) ||
+         path.StartsWith("chara/equipment/",StringComparison.OrdinalIgnoreCase)) &&
+        path.EndsWith(".mdl",StringComparison.OrdinalIgnoreCase);
     /// <summary>
     /// The package, or null with the reason. <paramref name="contained"/> is
     /// the capture's containment check (a provable file beneath the mod
@@ -295,7 +299,7 @@ public sealed class HumanActorPenumbraStage
             package = built;
             meta = playerMeta;
         }
-        if (package.Redirects == 0)
+        if (package.Redirects == 0 && (PackageSource==null || package.Paths.Count!=0 || package.Swaps!=0 || package.Outside!=0))
             return $"the package has no redirect to a file beneath the mod folder ({package.Outside} left out), so nothing could be confirmed";
         var step = new Pending(actorIndex, playerIndex, player, parent.Value, package, meta, beforeFirstDraw);
         if (Split)
@@ -442,6 +446,7 @@ public sealed class HumanActorPenumbraStage
             return "the actor's resource paths could not be read";
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int elsewhere = 0, other = 0;
+        var stockModel=false;
         foreach (var entry in resources)
         {
             if (entry?.ActualPath is not { } actual || entry.GamePaths is null)
@@ -461,7 +466,13 @@ public sealed class HumanActorPenumbraStage
                 {
                     other++;
                 }
+                else stockModel |= HumanActorPenumbraPackage.StockModel(gamePath);
             }
+        }
+        if (holding.Package.Paths.Count==0 && (!stockModel || other!=0))
+        {
+            settling=true;
+            return "the stock model or unmodified resource paths could not be verified";
         }
         int missingRedirects = 0, missingSwaps = 0, missingRequired = 0, deferred = 0;
         List<string> missingPaths = [], requiredPaths = [], deferredPaths = [];
@@ -489,6 +500,8 @@ public sealed class HumanActorPenumbraStage
                 missingSwaps++;
             }
         }
+        if (required==null && other>0)
+            return "unverified resource redirects after the redraw";
         if (elsewhere > 0)
             return $"{elsewhere} packaged game path(s) resolved elsewhere after the redraw";
         if (required is not null)

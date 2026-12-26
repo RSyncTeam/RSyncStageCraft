@@ -72,12 +72,16 @@ public sealed class MainWindowModelTests
     }
 
     [Fact]
-    public void TheLastTabIsHeldForTheSessionOnlyAndNeverSaved()
+    public void LastTabRestoresByStableNameAndLegacySettingsStillStartOnSceneHere()
     {
-        Assert.DoesNotContain(typeof(Configuration).GetProperties(),
-            property => property.PropertyType == typeof(MainTab) ||
-                        property.Name.Contains("Tab", StringComparison.OrdinalIgnoreCase));
-        // A new session (a new plugin instance) starts on Scene here.
+        var navigation=new MainWindowNavigation(new Selection().Select);
+        navigation.Restore(new Configuration().LastMainTab);
+        Assert.Null(navigation.Requested);
+        navigation.Restore("1");
+        navigation.Restore("Missing");
+        Assert.Null(navigation.Requested);
+        navigation.Restore(nameof(MainTab.Actors));
+        Assert.Equal(MainTab.Actors,navigation.Requested);
         Assert.Equal(MainTab.SceneHere, new MainWindowNavigation(new Selection().Select).Current);
     }
 

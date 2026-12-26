@@ -31,6 +31,7 @@ public sealed class ProtocolPurityTests
         "Protocol/FurnitureIdentity.cs",
         "Protocol/HumanActorContracts.cs",
         "Protocol/LightContracts.cs",
+        "Protocol/LookExchange.cs",
         "Protocol/ObjectControlMessageCodec.cs",
         "Protocol/ObjectPatchContracts.cs",
         "Protocol/ObjectProtocolMessages.cs",

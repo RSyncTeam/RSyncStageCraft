@@ -27,7 +27,8 @@ public static class ProtocolConstants
     // shown) on human state and create payloads, and the humanDisplay patch.
     // Saved scenes move to scene format 3.
     // Version 9 adds bulk furnishing and light operations. Scene format remains 3.
-    public const int CurrentVersion = 9;
+    // Protocol 10 separates explicit reapplication from ordinary movement.
+    public const int CurrentVersion = 10;
 
     /// <summary>
     /// Exactly two players. Used only by the
