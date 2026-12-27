@@ -66,8 +66,8 @@ internal sealed record RowTarget(AuthoritativeObjectState State, string Name, Sc
             return kind;
         var distance = player is { } p ? Vector3.Distance(t.Position, p) : (float?)null;
         var detail = State is LightState light
-            ? $"{PanelWidgets.LightDetail(light, distance)} Â· {PanelWidgets.LightTooltip(light)}"
-            : distance is { } d ? $"{kind} Â· {d:0.0} y away" : kind;
+            ? $"{PanelWidgets.LightDetail(light, distance)} · {PanelWidgets.LightTooltip(light)}"
+            : distance is { } d ? $"{kind} · {d:0.0} y away" : kind;
         return $"{detail}\nPosition {t.Position.X:0.0}, {t.Position.Y:0.0}, {t.Position.Z:0.0}";
     }
 }
@@ -132,7 +132,7 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
         if (connection.Runtime.Visibility is not { } visibility) return;
         var (hidden, uncertain) = visibility.VisibilityCounts;
         if (hidden == 0) return;
-        ImGui.TextDisabled($"Hidden locally Â· {hidden}");
+        ImGui.TextDisabled($"Hidden locally · {hidden}");
         ImGui.SameLine();
         using (ImRaii.Disabled(hidden == uncertain))
             if (ImGui.SmallButton("Show all"))
@@ -205,7 +205,7 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
     {
         if(distanceOrigin is { } origin && ObjectTransform.TryOf(state,out var transform) &&
             Vector3.Distance(origin,transform.Position) is var distance && float.IsFinite(distance))
-            middle+=$" Â· {distance:F1}y";
+            middle+=$" · {distance:F1}y";
         // Include any status dot, icon or light swatch drawn at the start of the same list row.
         var editName=ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left) && ObjectNamePatch.OwnedBy(state,connection.Service.SelfUserId);
         if (!opening && (editName || ImGui.IsMouseClicked(ImGuiMouseButton.Right) && !ImGui.IsMouseDown(ImGuiMouseButton.Left)) &&
@@ -222,7 +222,7 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
         var highlighted = target?.State == state;
         seen |= highlighted;
         var clicked = PanelWidgets.Row(target is null ? selected : highlighted, state.CustomName ?? name, middle, right, height,
-            state.CustomName==null ? tooltip : $"{state.CustomName} Â· {name}\n{tooltip}", actions: true, categoryColor:categoryColor);
+            state.CustomName==null ? tooltip : $"{state.CustomName} · {name}\n{tooltip}", actions: true, categoryColor:categoryColor);
         return target is null && clicked;
     }
 
@@ -291,7 +291,7 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
 
         if (ObjectNamePatch.OwnedBy(row.State,row.Account) && reason==null && rename==null)
         {
-            if (!renaming && ImGui.Selectable("Renameâ€¦",false,ImGuiSelectableFlags.DontClosePopups)) renaming=true;
+            if (!renaming && ImGui.Selectable("Rename…",false,ImGuiSelectableFlags.DontClosePopups)) renaming=true;
             if (renaming)
             {
                 ImGui.SetNextItemWidth(-1);
@@ -337,7 +337,7 @@ internal sealed class ObjectRowMenu(PluginConnection connection, Func<ClientPlac
             ImGui.Separator();
             if (LocalVisibilityItem(row)) return;
             var confirm=row.State is not (FurnitureState or LightState) || connection.Configuration.ConfirmPropDeletion;
-            if (Item(RowAction.Delete, confirm ? "Deleteâ€¦" : "Delete", "Undo cannot restore a deleted object."))
+            if (Item(RowAction.Delete, confirm ? "Delete…" : "Delete", "Undo cannot restore a deleted object."))
             {
                 if (confirm) deletion.Arm(row.State.ObjectId, row.Place);
                 else Execute(row,RowAction.Delete,confirmed:true);

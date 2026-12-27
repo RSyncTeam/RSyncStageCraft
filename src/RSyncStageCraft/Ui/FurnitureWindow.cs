@@ -284,7 +284,7 @@ internal sealed partial class FurnitureWindow
         var changed = browser.SetFilter(catalogSearch.Query, sourceFilter, favoritesOnly ? Preferences.Favorites : null);
         var rows = browser.Rows;
         if (browser.Remaining > 0)
-            ImGui.TextDisabled($"Checking compatibilityâ€¦ {browser.Remaining} left");
+            ImGui.TextDisabled($"Checking compatibility… {browser.Remaining} left");
         if (rows.Count == 0)
         {
             if (browser.Remaining > 0) return;
@@ -303,7 +303,7 @@ internal sealed partial class FurnitureWindow
             var detail = categories.Value.For(row) is { } category
                 ? $"{category} / {SourceName(row.Source)}" : SourceName(row.Source);
             if (browser.SoundUnavailable(row.Identity))
-                detail += " Â· Sound unavailable";
+                detail += " · Sound unavailable";
             DrawStar(row.Identity);
             ImGui.SameLine();
             if (RowSelectable(row.Identity, browser.Selected == row, height, row.IconId, row.Name, detail))
@@ -332,7 +332,7 @@ internal sealed partial class FurnitureWindow
     {
         var selected = browser.Selected;
         var target = pose()?.NewPlacement(here);
-        var blocked = checkingPreview != null ? "Checking furnitureâ€¦"
+        var blocked = checkingPreview != null ? "Checking furniture…"
             : selected is null || selectedSupport is null
             ? "Choose an item to preview."
             : PlaceBlock.Reason(connected, target is not null,
@@ -394,7 +394,7 @@ internal sealed partial class FurnitureWindow
         var placed=placedRows.Read(snapshot,place,placedSearch.Query,MatchesSearch);
         var lights=placedRows.Lights;
         var total=placedRows.Total;
-        PanelWidgets.Heading("Furniture and lights here",$"Furniture {total-lights} Â· Lights {lights}",
+        PanelWidgets.Heading("Furniture and lights here",$"Furniture {total-lights} · Lights {lights}",
             $"{connection.Objects.OwnedCount} drawn on this client.");
         menu.DrawOrder();
         placedSearch.Draw("furniture-here", "Search furniture and lights",compact:true);
@@ -439,8 +439,8 @@ internal sealed partial class FurnitureWindow
                         var distance = player is null ? (float?)null : Vector3.Distance(player.Position, LightLocalObjectHost.PositionOf(light));
                         PanelWidgets.LightSwatch(light, PlacedRow);
                         var range = $"{light.Range:0.##} y range";
-                        if (menu.Row(light, isSelected, "Point light", distance is { } d ? $"Light Â· {d:0.0} y" : "Light", range,
-                                PlacedRow, $"{PanelWidgets.LightDetail(light, distance)} Â· {PanelWidgets.LightTooltip(light)}",PanelWidgets.Category(SceneHere.LightKind)))
+                        if (menu.Row(light, isSelected, "Point light", distance is { } d ? $"Light · {d:0.0} y" : "Light", range,
+                                PlacedRow, $"{PanelWidgets.LightDetail(light, distance)} · {PanelWidgets.LightTooltip(light)}",PanelWidgets.Category(SceneHere.LightKind)))
                             selection.Select(isSelected ? null : light.ObjectId);
                         return;
                     }

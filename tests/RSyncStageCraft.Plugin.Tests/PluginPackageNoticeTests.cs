@@ -32,6 +32,18 @@ public sealed class PluginPackageNoticeTests
     ];
 
     [Fact]
+    public void PluginDoesNotShipMisdecodedUiPunctuation()
+    {
+        // Check compiled UTF-16 literals, including interpolated fragments.
+        var plugin = ReadPackage()["RSyncStageCraft.dll"];
+        foreach (var broken in new[] { "\u00C2\u00B7", "\u00E2\u20AC\u00A6", "\u00E2\u20AC\u2122" })
+        {
+            Assert.False(plugin.AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes(broken)) >= 0,
+                $"Misdecoded UI punctuation in the packaged plugin ({broken}).");
+        }
+    }
+
+    [Fact]
     public void ThePluginCarriesItsLicencesAndNoticesUnchanged()
     {
         var package = ReadPackage();
@@ -58,7 +70,7 @@ public sealed class PluginPackageNoticeTests
     [Fact]
     public void InstallerManifestMatchesThePluginVersionAndReleaseIcon()
     {
-        const string version = "2.0.0.1";
+        const string version = "2.0.0.2";
         var package = ReadPackage();
         using var plugin = new PEReader(new MemoryStream(package["RSyncStageCraft.dll"]));
         Assert.Equal(version, plugin.GetMetadataReader().GetAssemblyDefinition().Version.ToString());
@@ -67,7 +79,7 @@ public sealed class PluginPackageNoticeTests
         Assert.Equal("RSyncStageCraft", manifest.GetProperty("InternalName").GetString());
         Assert.Equal(version, manifest.GetProperty("AssemblyVersion").GetString());
         Assert.Equal("https://github.com/RSyncTeam/RSyncStageCraft", manifest.GetProperty("RepoUrl").GetString());
-        Assert.Equal("https://github.com/RSyncTeam/RSyncStageCraft/releases/download/v2.0.0.1/icon.png",
+        Assert.Equal("https://github.com/RSyncTeam/RSyncStageCraft/releases/download/v2.0.0.2/icon.png",
             manifest.GetProperty("IconUrl").GetString());
         Assert.Equal(15, manifest.GetProperty("DalamudApiLevel").GetInt32());
     }

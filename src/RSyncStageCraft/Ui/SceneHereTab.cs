@@ -210,9 +210,9 @@ internal sealed class SceneHereTab
                 : null;
             var mine = self is { IsValid: true } && row.PlacedBy == self;
             var access = row.Tab == MainTab.Actors ? mine ? "Yours" : "Read only"
-                : self is not { IsValid: true } ? "Shared" : mine ? "Shared Â· You" : "Shared Â· Other";
+                : self is not { IsValid: true } ? "Shared" : mine ? "Shared · You" : "Shared · Other";
             var kind = stage ?? row.DisplayKind;
-            var tip = $"{row.Name} Â· {SceneHere.KindText(row, stage)} Â· {row.Ownership}";
+            var tip = $"{row.Name} · {SceneHere.KindText(row, stage)} · {row.Ownership}";
             if (row.State is FurnitureState furniture)
             {
                 icons.Draw(connection.Resolver.Catalog.Find(furniture.FurnitureIdentity).Row?.IconId ?? 0, Row);
@@ -222,8 +222,8 @@ internal sealed class SceneHereTab
             {
                 PanelWidgets.LightSwatch(light, Row);
                 var distance = player is null ? (float?)null : Vector3.Distance(player.Position, LightLocalObjectHost.PositionOf(light));
-                kind = distance is { } d ? $"Light Â· {d:0.#} y Â· {light.Range:0.#} y range" : $"Light Â· {light.Range:0.#} y range";
-                tip += $"\n{PanelWidgets.LightDetail(light, distance)} Â· {PanelWidgets.LightTooltip(light)}";
+                kind = distance is { } d ? $"Light · {d:0.#} y · {light.Range:0.#} y range" : $"Light · {light.Range:0.#} y range";
+                tip += $"\n{PanelWidgets.LightDetail(light, distance)} · {PanelWidgets.LightTooltip(light)}";
             }
             if (row.State is { } state && menu.Row(state, isSelected, row.Name, kind, access, Row, tip, PanelWidgets.Category(row.Kind)))
                 selection.Select(isSelected ? null : row.ObjectId);
@@ -243,7 +243,7 @@ internal sealed class SceneHereTab
         if (reports.Count == 0 && omitted == 0)
             return;
         ImGui.Spacing();
-        ImGui.TextColored(Bad, $"Warning Â· Not drawn on this client ({reports.Count + omitted})");
+        ImGui.TextColored(Bad, $"Warning · Not drawn on this client ({reports.Count + omitted})");
         if (!ImGui.CollapsingHeader("Rendering details and retry")) return;
         foreach (var report in reports)
         {
