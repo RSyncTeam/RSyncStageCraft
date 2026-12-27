@@ -88,14 +88,15 @@ internal sealed class PluginUi : IDisposable
         folderPicker.ProtectedPath = ProtectedPath;
         sceneTools = new(connection, location, pose, selection, ProtectedPath, layoutZone);
         // Object controls draws the furniture and actor tabs' editors; the tabs and Scene here draw their lists.
-        furnitureWindow = new FurnitureWindow(connection, new FurnitureIcons(textures), location, pose, selection);
+        var icons = new FurnitureIcons(textures);
+        furnitureWindow = new FurnitureWindow(connection, icons, location, pose, selection);
         actorWindow = new ActorWindow(connection, location, pose, selection, navigation);
         mainWindow = new PluginMainWindow(
             status,
             connection,
             location,
             navigation,
-            sceneTools, new SceneHereTab(connection, location, navigation, selection, pose),
+            sceneTools, new SceneHereTab(connection, location, navigation, selection, pose, icons),
             new ObjectRowMenu(connection, location, pose, selection, actorWindow, furnitureWindow),
             furnitureWindow,
             actorWindow,
@@ -342,7 +343,10 @@ internal sealed class PluginUi : IDisposable
         private string endpointDraft;
         private string keyDraft = string.Empty;
         private string? saveMessage;
-        private SettingsSection settingsSection;
+        private SettingsSection? revealSection;
+        private bool preferencesUnsaved;
+        private bool Expanded(SettingsSection section) =>
+            (connection.Configuration.ExpandedSettings & (1 << (int)section)) != 0;
         private bool editConnection;
         private bool forgetKey;
 
@@ -432,28 +436,36 @@ internal sealed class PluginUi : IDisposable
             if(connection.HumanAppearanceDebug is { Sharing:true } active && active.ActorNotice is { } notice)
             {
                 ImGui.TextWrapped(notice);
-                if(active.CanCancelShare && ImGui.SmallButton("Cancel transfer")) active.CancelShare();
+                if (active.Savings is { } estimate) HumanLookControls.Info(estimate);
+                if (active.CanCancelShare)
+                {
+                    if (ImGui.SmallButton("Cancel transfer")) active.CancelShare();
+                    HumanLookControls.ItemTooltip("Stop before submitting this change. Remaining queued changes will also stop.");
+                }
                 var queued=active.WaitingLabels;
                 if(queued.Length>0 && ImGui.TreeNode($"Queued ({queued.Length}/5)###queued-shares"))
                 {
                     for(int i=0;i<queued.Length;i++)
                     {
-                        if(ImGui.SmallButton($"Cancel##queue{i}")) { active.CancelWaiting(i); break; }
+                        if(ImGui.SmallButton($"Remove##queue{i}")) { active.CancelWaiting(i); break; }
+                        HumanLookControls.ItemTooltip("Remove only this waiting change. The active transfer continues.");
                         ImGui.SameLine();
+                        ImGui.PushTextWrapPos(0f);
                         ImGui.TextUnformatted(queued[i]);
+                        ImGui.PopTextWrapPos();
                     }
                     ImGui.TreePop();
                 }
             }
             DrawBanner(current, here?.Scene is not null);
             if (connection.Storage.RequiresAttention &&
-                (navigation.Current != MainTab.Settings || settingsSection != SettingsSection.Storage))
+                (navigation.Current != MainTab.Settings || !Expanded(SettingsSection.Storage)))
             {
                 ImGui.TextColored(Waiting, "Storage needs attention.");
                 PanelWidgets.NextButton("Open Storage");
                 if (ImGui.SmallButton("Open Storage"))
                 {
-                    settingsSection = SettingsSection.Storage;
+                    revealSection = SettingsSection.Storage;
                     navigation.Request(MainTab.Settings);
                 }
             }
@@ -521,7 +533,7 @@ internal sealed class PluginUi : IDisposable
                 parts.Add(sync);
             if (here is not null)
                 parts.Add(PlaceLabels.Short(here.Location.DescribeLines(here.Names)));
-            ImGui.TextWrapped(string.Join(" · ", parts));
+            ImGui.TextWrapped(string.Join(" Â· ", parts));
             if (here is not null && ImGui.IsItemHovered())
                 ImGui.SetTooltip(PlaceLabels.Full(here.Location.DescribeLines(here.Names)));
             if (StatusStrip.SecondLine(current, DateTimeOffset.UtcNow) is { } second)
@@ -538,7 +550,7 @@ internal sealed class PluginUi : IDisposable
             ImGui.Spacing();
             ImGui.TextColored(banner.Action == BannerAction.None ? Waiting : Bad, banner.Text);
             if (banner.Action == BannerAction.None ||
-                (navigation.Current == MainTab.Settings && settingsSection == SettingsSection.Connection))
+                (navigation.Current == MainTab.Settings && Expanded(SettingsSection.Connection)))
                 return;
             if (banner.Action != BannerAction.OpenSettings &&
                 PluginNavigation.NeedsConnectionEditor(current.State, connection.KeyNeedsReview))
@@ -546,7 +558,7 @@ internal sealed class PluginUi : IDisposable
                 PanelWidgets.NextButton("Edit connection");
                 if (ImGui.Button("Edit connection##banner"))
                 {
-                    settingsSection = SettingsSection.Connection;
+                    revealSection = SettingsSection.Connection;
                     editConnection = true;
                     navigation.Request(MainTab.Settings);
                 }
@@ -557,7 +569,7 @@ internal sealed class PluginUi : IDisposable
             switch (banner.Action)
             {
                 case BannerAction.OpenSettings:
-                    settingsSection = SettingsSection.Connection;
+                    revealSection = SettingsSection.Connection;
                     editConnection = true;
                     navigation.Request(MainTab.Settings);
                     break;
@@ -579,19 +591,39 @@ internal sealed class PluginUi : IDisposable
         {
             foreach (var (label, section) in PluginNavigation.SettingsSections)
             {
-                if (section != SettingsSection.Connection)
-                    PanelWidgets.NextButton(label + "     ");
-                if (ImGui.RadioButton(label, settingsSection == section))
+                var reveal = revealSection == section;
+                var expanded = Expanded(section);
+                ImGui.SetNextItemOpen(reveal || expanded, ImGuiCond.Always);
+                var open = ImGui.CollapsingHeader(label);
+                if (reveal)
                 {
-                    settingsSection = section;
-                    forgetKey = false;
+                    ImGui.SetScrollHereY(0f);
+                    revealSection = null;
                 }
+                if (open != expanded)
+                {
+                    connection.Configuration.ExpandedSettings ^= 1 << (int)section;
+                    preferencesUnsaved = !connection.SaveBuildingPreferences();
+                }
+                if (open)
+                {
+                    using var id=ImRaii.PushId((int)section);
+                    DrawSection(section);
+                    ImGui.Spacing();
+                }
+                else if (section == SettingsSection.Connection) forgetKey=false;
             }
-            ImGui.Separator();
-            switch (settingsSection)
+            if (preferencesUnsaved) ImGui.TextWrapped("Section preferences could not be saved.");
+        }
+
+        private void DrawSection(SettingsSection section)
+        {
+            switch (section)
             {
                 case SettingsSection.Connection:
                     DrawServer();
+                    break;
+                case SettingsSection.General:
                     var confirmLook=connection.Configuration.ConfirmLookReplacement;
                     if(ImGui.Checkbox("Confirm appearance changes",ref confirmLook))
                         connection.SetConfirmLookReplacement(confirmLook);
@@ -601,7 +633,9 @@ internal sealed class PluginUi : IDisposable
                     break;
                 case SettingsSection.Storage:
                     appearances.DrawUsageOnly();
-                    if(ImGui.TreeNode("Appearance transfers"))
+                    storage.Draw(connection);
+                    break;
+                case SettingsSection.Transfers:
                     {
                         var shareBc7=connection.Configuration.ShareBc7;
                         if(ImGui.Checkbox("Convert eligible textures to BC7 when sharing",ref shareBc7))
@@ -609,17 +643,18 @@ internal sealed class PluginUi : IDisposable
                         HumanLookControls.Info("Lossy compression can reduce uploads and may change texture quality. Saved originals stay unchanged.");
                         warningDraft??=connection.Configuration.TransferWarningMb.ToString();
                         ImGui.SetNextItemWidth(UiText.Scaled(80));
-                        ImGui.InputText("Warn above (MB)",ref warningDraft,5);
-                        if(int.TryParse(warningDraft,out var limit) && limit is >=1 and <=10000)
+                        ImGui.InputText("Warn above (MB)",ref warningDraft,16);
+                        HumanLookControls.Info("The estimate excludes files already available to your account. Actual network usage may differ.");
+                        if(AppearanceForm.TryWarning(warningDraft,out var limit))
                         {
                             if(limit!=connection.Configuration.TransferWarningMb && ImGui.Button("Apply warning limit"))
                                 connection.SetTransferWarning(limit);
                         }
-                        else ImGui.TextWrapped("Enter 1 to 10000 MB.");
-                        ImGui.TextWrapped("Only new files count toward the warning. Uploads continue automatically.");
-                        ImGui.TreePop();
+                        else ImGui.TextWrapped("Enter 1 to 10,000 MB.");
+                        if(warningDraft!=connection.Configuration.TransferWarningMb.ToString() && ImGui.SmallButton("Revert limit"))
+                            warningDraft=connection.Configuration.TransferWarningMb.ToString();
+                        ImGui.TextWrapped("Warnings only count new uploads and wonâ€™t pause sharing.");
                     }
-                    storage.Draw(connection);
                     break;
                 case SettingsSection.Plugins:
                     DrawDependencies();
@@ -643,7 +678,7 @@ internal sealed class PluginUi : IDisposable
         private void DrawServer()
         {
             var current = connection.Service.Status;
-            ImGui.TextUnformatted($"Server · {StatusStrip.StateName(current.State)}");
+            ImGui.TextUnformatted($"Server Â· {StatusStrip.StateName(current.State)}");
             if (StatusStrip.Host(connection.Configuration.ServerEndpoint) is { } host)
                 ImGui.TextWrapped(host);
             if (current.IsConnected)
@@ -700,7 +735,7 @@ internal sealed class PluginUi : IDisposable
             ImGui.Separator();
             if (!forgetKey)
             {
-                if (ImGui.SmallButton("Forget saved key…"))
+                if (ImGui.SmallButton("Forget saved keyâ€¦"))
                     forgetKey = true;
                 return;
             }

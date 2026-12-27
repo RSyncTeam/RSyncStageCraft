@@ -8,6 +8,8 @@ internal enum SettingsSection
     Storage,
     Plugins,
     Diagnostics,
+    General,
+    Transfers,
 }
 
 /// <summary>
@@ -31,8 +33,10 @@ internal static class PluginNavigation
     internal static IReadOnlyList<(string Label, SettingsSection Section)> SettingsSections { get; } =
     [
         ("Connection", SettingsSection.Connection),
+        ("General", SettingsSection.General),
         ("Storage", SettingsSection.Storage),
-        ("Plugins", SettingsSection.Plugins),
+        ("Appearance transfers", SettingsSection.Transfers),
+        ("Plugin dependencies", SettingsSection.Plugins),
         ("Diagnostics", SettingsSection.Diagnostics),
     ];
 }

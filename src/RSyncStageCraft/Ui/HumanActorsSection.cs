@@ -35,7 +35,23 @@ internal sealed class HumanActorsSection
     private int loading;
     private readonly SceneSearch lookSearch = new();
 
-    internal void ResetPicker() { if(connection.HumanAppearanceDebug is { } library) library.SpawnName=""; lookSearch.Clear(); picked=null; pickerError=null; confirm=null; recovery=null; missingReview=0; }
+    internal void SyncPickerContext()
+    {
+        var session=connection.Service.SessionSerial;
+        var user=connection.Service.SelfUserId;
+        if (pickerSession==session && pickerUser==user) return;
+        pickerSession=session;
+        pickerUser=user;
+        if (connection.HumanAppearanceDebug is { } library) library.SpawnName="";
+        lookSearch.Clear();
+        // A session change must not silently replace a saved selection with the live player.
+        if (picked != null) needsChoice=true;
+        picked=null;
+        pickerError=null;
+        confirm=null;
+        recovery=null;
+        missingReview=0;
+    }
 
     internal HumanActorsSection(PluginConnection connection, Func<PlayerPose?> pose, SelectionCoordinator selection)
     {
@@ -92,52 +108,110 @@ internal sealed class HumanActorsSection
     private (RscObjectId Id,ObjectRevision Revision,long Serial)? recovery;
     private long missingReview;
     private string? pickerError;
+    private bool needsChoice;
+    private long? pickerSession;
+    private RscUserId? pickerUser;
 
     private void DrawSource(HumanCatalogueRun library,SceneLocation? here,HumanActorState? actor,bool locked,
         Vector3 position=default,float yaw=0)
     {
+        // Object Controls can be open without drawing the Actors tab.
+        SyncPickerContext();
         var view=library.LibraryStatus;
         if (picked!=null && !view.Looks.Contains(picked))
         {
             picked=null;
             confirm=null;
-            pickerError="Library changed. Choose an appearance again.";
+            needsChoice=true;
+            pickerError=null;
+            lookSearch.Clear();
         }
         using (ImRaii.Disabled(view.Working))
         {
-            if (ImGui.BeginCombo("Appearance",picked==null ? "My appearance" : Label(picked)))
+            var offset=ImGui.GetCursorPosX()+Math.Max(ImGui.CalcTextSize("Appearance:").X,
+                ImGui.CalcTextSize("Actor name:").X)+ImGui.GetStyle().ItemSpacing.X;
+            var inline=ImGui.GetContentRegionAvail().X > UiText.Scaled(240);
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted("Appearance:");
+            if (inline) ImGui.SameLine(offset);
+            ImGui.SetNextItemWidth(-ImGui.GetFrameHeight()-ImGui.GetStyle().ItemSpacing.X);
+            bool open;
+            var text=ImGui.GetStyle().Colors[(int)ImGuiCol.Text];
+            using (ImRaii.PushColor(ImGuiCol.Text,!needsChoice && picked==null ? AppearanceTools.Sky : text))
+                open=ImGui.BeginCombo("##appearance-source",needsChoice ? "Choose an appearance" :
+                    picked==null ? "My appearance" : Label(picked));
+            if (open)
             {
-                if (ImGui.Selectable("My appearance",picked==null)) { picked=null; confirm=null; pickerError=null; }
+                using (ImRaii.PushColor(ImGuiCol.Text,AppearanceTools.Sky))
+                    if (ImGui.Selectable("My appearance",!needsChoice && picked==null)) Choose(null);
+                HumanLookControls.ItemTooltip("Capture your current look instead of using a saved snapshot.");
+                ImGui.Separator();
                 if (view.Looks.Length>0)
-                    lookSearch.Draw("saved","Search saved appearances");
+                    lookSearch.Draw("saved","Search saved appearances",true);
+                var matches=0;
                 foreach (var look in view.Looks.Where(x=>lookSearch.Matches(Label(x)))
                     .OrderByDescending(x=>x.Favorite).ThenBy(Label,StringComparer.OrdinalIgnoreCase))
-                    if (ImGui.Selectable(Label(look)+"###"+look.Id.ToString("N"),picked==look))
-                    { picked=look; confirm=null; pickerError=null; }
+                {
+                    matches++;
+                    var at=ImGui.GetCursorScreenPos();
+                    var rowHeight=ImGui.GetTextLineHeight();
+                    using var scope=ImRaii.PushId(look.Id.ToString("N"));
+                    if (ImGui.Selectable("##saved-look",picked==look,ImGuiSelectableFlags.None,new Vector2(0,rowHeight)))
+                        Choose(look);
+                    if (look.Favorite) AppearanceTools.FavoriteMarker(at+new Vector2(rowHeight/2));
+                    ImGui.GetWindowDrawList().AddText(at+new Vector2(rowHeight*1.25f,0),ImGui.GetColorU32(ImGuiCol.Text),Label(look));
+                    HumanLookControls.ItemTooltip(Label(look));
+                }
+                if (view.Looks.Length==0) ImGui.TextDisabled("No saved appearances loaded.");
+                else if (matches==0) ImGui.TextDisabled("No matching saved appearances.");
                 ImGui.EndCombo();
             }
-            if (!library.Sharing && ImGui.SmallButton("Refresh saved appearances"))
+            ImGui.SameLine();
+            using (ImRaii.Disabled(library.Sharing))
+            if (AppearanceTools.Icon(Dalamud.Interface.FontAwesomeIcon.Sync, "refresh", "Refresh saved appearances"))
+            {
+                confirm=null;
                 pickerError=library.StartLibrary(HumanCatalogueRun.LibraryAction.Read);
+            }
+            if (view.Working) ImGui.TextDisabled("Updating saved appearances...");
             if (pickerError!=null) ImGui.TextWrapped(pickerError);
-            ImGui.TextWrapped("Shares this appearance with players on this server.");
+            if (needsChoice) ImGui.TextWrapped("Your selection expired. Choose an appearance again.");
+            else if (picked is { } saved)
+            {
+                if (inline) ImGui.SetCursorPosX(offset);
+                ImGui.TextDisabled($"{saved.Files} files · {saved.Bytes/1_000_000d:F1} MB saved locally");
+                HumanLookControls.ItemTooltip("Total saved size. Reused assets can reduce the upload.");
+            }
             var queueing=library.Sharing;
             var queueBlocked=queueing && (!library.CanQueue || picked==null || library.WaitingLabels.Length>=5);
-            if(queueBlocked) ImGui.TextDisabled(!library.CanQueue ? "Wait for the server check before queuing." : picked==null ? "Wait for capture or choose a saved appearance to queue." : "Queue full.");
-            using (ImRaii.Disabled(locked || queueBlocked || here==null || pickerError!=null))
+            if(queueBlocked && !needsChoice) ImGui.TextDisabled(!library.CanQueue ? "Wait for the server check before queuing." : picked==null ? "Wait for capture or choose a saved appearance to queue." : "Queue full.");
+            using (ImRaii.Disabled(locked || needsChoice || queueBlocked || here==null || pickerError!=null))
             {
-                if (actor==null)
+                if (!needsChoice && actor==null)
                 {
-                    ImGui.InputTextWithHint("##humanName","Shared name (optional)",ref library.SpawnName,256);
-                    if (ImGui.Button(queueing ? "Queue saved spawn" : picked==null ? "Spawn from my appearance" : "Spawn from saved appearance") &&
+                    ImGui.AlignTextToFramePadding();
+                    ImGui.TextUnformatted("Actor name:");
+                    if (inline) ImGui.SameLine(offset);
+                    ImGui.SetNextItemWidth(-1);
+                    ImGui.InputTextWithHint("##humanName","Optional",ref library.SpawnName,256);
+                    HumanLookControls.ItemTooltip("Up to 48 characters. Leave blank to use the default name.");
+                    var validName=ObjectNamePatch.ValidName(string.IsNullOrWhiteSpace(library.SpawnName) ? null : library.SpawnName.Trim());
+                    if (!validName) ImGui.TextWrapped("Use up to 48 characters without ## or control characters.");
+                    using var nameGuard=ImRaii.Disabled(!validName);
+                    if (ImGui.Button(queueing ? "Queue##appearance-spawn" : "Spawn##appearance-spawn",new Vector2(UiText.Scaled(96),0)) &&
                         here is { } location)
                         library.StartActor(connection,HumanCatalogueRun.ActorAction.Spawn,location,picked,null,position,yaw);
+                    HumanLookControls.ItemTooltip(queueing ? "Queue saved spawn" : picked==null ? "Spawn from my appearance" : "Spawn from saved appearance");
                 }
-                else
+                else if (!needsChoice && actor!=null)
                 {
                     var key=(actor.ObjectId,actor.Revision,picked,connection.Service.SessionSerial);
+                    if (locked || queueBlocked || pickerError!=null || here==null || confirm!=key) confirm=null;
                     if (confirm!=key)
                     {
-                        if (ImGui.Button(queueing ? "Queue saved appearance" : picked==null ? "Sync my appearance" : "Apply saved appearance"))
+                        var apply=ImGui.Button(queueing ? "Queue##appearance-update" : "Apply##appearance-update");
+                        HumanLookControls.ItemTooltip(queueing ? "Queue saved appearance" : picked==null ? "Sync my appearance" : "Apply saved appearance");
+                        if (apply)
                         {
                             if(connection.Configuration.ConfirmLookReplacement) confirm=key;
                             else if(here is { } targetPlace)
@@ -146,8 +220,13 @@ internal sealed class HumanActorsSection
                     }
                     else
                     {
-                        ImGui.TextWrapped($"Replace the appearance of {actor.CustomName ?? SceneHere.HumanLabel(actor)} for everyone? Its name and position stay the same.");
-                        if (ImGui.Button("Replace appearance") && here is { } location)
+                        var sourceName=picked==null ? "your current appearance" : "saved look "+Label(picked);
+                        ImGui.PushTextWrapPos(0f);
+                        ImGui.TextUnformatted($"Apply {sourceName} to {actor.CustomName ?? SceneHere.HumanLabel(actor)} for everyone?");
+                        ImGui.PopTextWrapPos();
+                        var replace=ImGui.Button("Confirm##appearance-update");
+                        HumanLookControls.ItemTooltip("Replace appearance");
+                        if (replace && here is { } location)
                         {
                             confirm=null;
                             library.StartActor(connection,HumanCatalogueRun.ActorAction.Replace,location,picked,actor);
@@ -165,10 +244,12 @@ internal sealed class HumanActorsSection
         }
         if (here is { } place && !library.Sharing && library.WaitingLabels.Length==0 && ImGui.TreeNode("Replacement recovery"))
         {
+            ImGui.TextWrapped("If a change was interrupted, check its status first. This won’t resend it.");
             if (ImGui.Button("Check last change"))
                 library.StartActor(connection,HumanCatalogueRun.ActorAction.Check,place);
             if (ImGui.Button("Close pending change"))
                 library.StartActor(connection,HumanCatalogueRun.ActorAction.Close,place);
+            HumanLookControls.ItemTooltip("Close an unresolved request. This cannot undo a change already accepted by the server.");
             if (actor==null && connection.Service.SessionSerial is >0)
             {
                 var serial=connection.Service.SessionSerial;
@@ -212,7 +293,16 @@ internal sealed class HumanActorsSection
         else if (actor!=null) recovery=null;
         else missingReview=0;
 
-        static string Label(LibraryLook item) => (item.Folder.Length>0 ? item.Folder+"/" : "")+item.Name+" (saved)";
+        void Choose(LibraryLook? item)
+        {
+            picked=item;
+            needsChoice=false;
+            confirm=null;
+            pickerError=null;
+        }
+
+        static string Label(LibraryLook item) => item.Folder.Length>0 ? item.Folder+"/"+item.Name :
+            AppearanceTools.Names.Equals(item.Name,"My appearance") ? "Saved / "+item.Name : item.Name;
     }
 
     /// <summary>
@@ -224,6 +314,10 @@ internal sealed class HumanActorsSection
     internal void ObserveSelection(SceneLocation? scene)
     {
         var selected = connection.HumanGizmo?.View.Selected;
+        if (confirm is { } intent && (intent.Id!=selected || intent.Serial!=connection.Service.SessionSerial))
+            confirm=null;
+        if (recovery is { } review && (review.Id!=selected || review.Serial!=connection.Service.SessionSerial))
+            recovery=null;
         deletion.ObserveSelection(selected, scene,
             deletion.Armed is null || (selected is { } id && Here(scene).Any(human => human.ObjectId == id)),
             connection.Service.SessionSerial);
@@ -244,7 +338,7 @@ internal sealed class HumanActorsSection
         deletion.Disarm();
         if (action == RowAction.Delete)
         {
-            Send(run.DeleteHumanAsync(human), "Deleted the human actor. Its look stays in your catalogue.", human.ObjectId);
+            Send(run.DeleteHumanAsync(human), "Actor deleted. Your saved appearances are unchanged.", human.ObjectId);
             return;
         }
         if (!EditControls.TryTransform(connection.History, human, action, player?.Position, (target, origin) =>
@@ -282,7 +376,7 @@ internal sealed class HumanActorsSection
         var distance = player is null ? $"facing {HumanActorDraft.FacingOf(human):0} deg" : $"{Vector3.Distance(player.Position, PositionOf(human)):0.0} y away";
         var owner = HumanActorsHere.IsEditableBy(human, self) ? "Yours" : "Read only";
         if (menu.Row(human, isSelected, name, HumanHostStatus.Short(status) ?? "Human", owner, Row,
-                $"{name} · Human · {distance} · {Owner(human, self)}\n{dot.Reason}"))
+                $"{name} · Human · {distance} · {Owner(human, self)}\n{dot.Reason}",AppearanceTools.Sky))
             selection.Select(isSelected ? null : human.ObjectId);
     }
 
@@ -322,12 +416,20 @@ internal sealed class HumanActorsSection
         HumanActorState human, PlayerPose? player, HumanHostObjectStatus? status, SceneLocation place)
     {
         using var id = ImRaii.PushId("human-" + human.ObjectId.Value.ToString("N"));
-        var locked = !connected || !view.CanEdit || Volatile.Read(ref pending) > 0 || connection.Service.Scenes.IsTargetBusy(human.ObjectId);
+        var busy=connection.Service.Scenes.IsTargetBusy(human.ObjectId);
+        var locked = !connected || !view.CanEdit || Volatile.Read(ref pending) > 0 || busy;
         if (draft.ObjectId != human.ObjectId)
             draftMessage = null;
         draft.Sync(human, locked);
         // Why the row's actions are disabled, from the same values that lock them.
         var lockedWhy = UiText.ActorBlock(connected, view.CanEdit, Volatile.Read(ref pending) > 0);
+        if (busy && connected)
+        {
+            lockedWhy="Appearance change pending. Editing is paused.";
+            ImGui.TextWrapped(lockedWhy);
+            if (connection.HumanAppearanceDebug is { Sharing:false })
+                ImGui.TextWrapped("Open Change appearance, then Replacement recovery to check the last change.");
+        }
         using (ImRaii.Disabled(locked))
         {
             if (player is not null)
@@ -380,7 +482,7 @@ internal sealed class HumanActorsSection
                     CommitDraft(gizmo);
             }
         }
-        ImGui.TextUnformatted("Controls");
+        ImGui.TextUnformatted("Weapon visibility");
         HumanLookControls.Info("This changes visibility only. The model depends on the local job when the actor is created. " +
             HumanWeaponDisplay.RedrawNotice);
         DrawWeapon(run, human, locked || !gizmo.View.CanEdit);
@@ -389,7 +491,7 @@ internal sealed class HumanActorsSection
             DrawSource(library,place,human,locked || !gizmo.View.CanEdit);
             ImGui.TreePop();
         }
-        else confirm=null;
+        else { confirm=null; recovery=null; }
     }
 
     /// <summary>

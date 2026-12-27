@@ -220,19 +220,35 @@ public sealed partial class AppearanceLibrary
         (row.Folder.Equals(folder,StringComparison.OrdinalIgnoreCase) ||
          row.Folder.StartsWith(folder+"/",StringComparison.OrdinalIgnoreCase));
 
-    public async Task<LibraryLook> RemoveFolderAsync(LibraryLook selected,LibraryLook[] expected,CancellationToken token)
+    public Task<LibraryLook> RemoveFolderAsync(LibraryLook selected,LibraryLook[] expected,CancellationToken token)
+        => ChangeFolderAsync(selected,expected,selected.Folder,null,token);
+
+    // One index commit for the complete subtree. Never change a revision or move asset files.
+    public async Task<LibraryLook> ChangeFolderAsync(LibraryLook selected, LibraryLook[] expected,
+        string folder, string? destination, CancellationToken token)
     {
         await writer.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            if(!current.Looks.Contains(selected) || selected.Folder.Length==0 ||
+            if(!current.Looks.Contains(selected) || !WithinFolder(selected,folder) ||
                 !current.Looks.SequenceEqual(expected)) throw new InvalidOperationException("Refresh the library first.");
             var next=current.Looks.ToArray();
+            if (destination != null)
+            {
+                if (destination.Length==0 || destination.StartsWith(folder+"/",StringComparison.OrdinalIgnoreCase) ||
+                    next.Any(x=>!WithinFolder(x,folder) && WithinFolder(x,destination)))
+                    throw new InvalidOperationException("Choose an unused folder outside this branch.");
+                for (var i=0; i<next.Length; i++)
+                    if (WithinFolder(next[i],folder))
+                        next[i]=next[i] with { Folder=destination+next[i].Folder[folder.Length..] };
+                Publish(next,token);
+                return next.Single(x=>x.Id==selected.Id);
+            }
             var names=next.Where(x=>x.Folder=="").Select(x=>x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             for(int i=0;i<next.Length;i++)
             {
                 var row=next[i];
-                if(!WithinFolder(row,selected.Folder)) continue;
+                if(!WithinFolder(row,folder)) continue;
                 var label=row.Name;
                 for(int number=2;!names.Add(label);number++)
                 {

@@ -141,7 +141,7 @@ internal static class StorageUsageText
 {
     internal const string NotListed = "not listed yet";
     internal const string NotListedNote =
-        "Shown after the saved looks of this data root are listed (Appearances lists them when it is shown, and after Scan/Refresh or a data root change).";
+        "Use Scan/Refresh in Storage to update the totals for this folder.";
 
     /// <summary>
     /// The saved looks' use: shown only when it was listed at the data root,

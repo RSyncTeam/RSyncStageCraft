@@ -5,8 +5,9 @@ namespace RSyncStageCraft;
 
 internal sealed partial class HumanCatalogueRun
 {
-    internal enum LibraryAction { Read, Save, Update, Rename, Duplicate, Delete, Favorite, RemoveFolder }
+    internal enum LibraryAction { Read, Save, Update, Rename, Duplicate, Delete, Favorite, MoveFolder, RemoveFolder }
     internal sealed record LibraryView(StorageSession? Source, LibraryLook[] Looks, string? Message, bool Working, Guid? Focus=null);
+    internal readonly System.Collections.Concurrent.ConcurrentQueue<(string Root,string From,string? To)> FolderChanges = new();
     private volatile LibraryView view = new(null,[],null,false);
     internal LibraryView LibraryStatus => view.Source == sessions.Current ? view : new(null,[],null,false);
 
@@ -70,8 +71,12 @@ internal sealed partial class HumanCatalogueRun
                                     return Task.FromResult(frozen!);
                                 },token,action == LibraryAction.Update ? selected : null).ConfigureAwait(false);
                             }
-                            else if (action == LibraryAction.RemoveFolder)
-                                changed=await library.RemoveFolderAsync(selected!,initial,token).ConfigureAwait(false);
+                            else if (action is LibraryAction.MoveFolder or LibraryAction.RemoveFolder)
+                            {
+                                var destination=action==LibraryAction.RemoveFolder ? null : name;
+                                changed=await library.ChangeFolderAsync(selected!,initial,folder,destination,token).ConfigureAwait(false);
+                                FolderChanges.Enqueue((session.CatalogueRoot,folder,destination));
+                            }
                             else if (action == LibraryAction.Delete)
                                 await library.RemoveConfirmedAsync(selected!,token).ConfigureAwait(false);
                             else if (action == LibraryAction.Favorite)

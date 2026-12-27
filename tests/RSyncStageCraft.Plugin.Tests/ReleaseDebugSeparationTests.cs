@@ -60,12 +60,14 @@ public sealed class ReleaseDebugSeparationTests
         Assert.Equal<(string, SettingsSection)>(
             [
                 ("Connection", SettingsSection.Connection),
+                ("General", SettingsSection.General),
                 ("Storage", SettingsSection.Storage),
-                ("Plugins", SettingsSection.Plugins),
+                ("Appearance transfers", SettingsSection.Transfers),
+                ("Plugin dependencies", SettingsSection.Plugins),
                 ("Diagnostics", SettingsSection.Diagnostics),
             ],
             PluginNavigation.SettingsSections);
-        Assert.Equal(4, Enum.GetNames<SettingsSection>().Length);
+        Assert.Equal(6, Enum.GetNames<SettingsSection>().Length);
         Assert.DoesNotContain("Development", Enum.GetNames<SettingsSection>());
         Assert.False(Plugin.HasType("RSyncStageCraft.Ui.PluginWindowKind"));
     }
@@ -1237,6 +1239,10 @@ public sealed class ReleaseDebugSeparationTests
         // In either build, no plugin editor should load an "Apply" button label.
         // The client library uses "Apply" as a Glamourer JSON property for protocol 8
         // visibility edits and other Glamourer readers. That use is unrelated to the UI.
+        // Appearance changes require explicit submission. This button must never be in a transform editor.
+        var appearanceApply = Assert.Single(Plugin.StringLoaders("Apply##appearance-update"));
+        Assert.Equal("RSyncStageCraft.Ui.HumanActorsSection", appearanceApply.Type);
+        Assert.Equal("DrawSource", appearanceApply.Name);
         Assert.Empty(Plugin.StringLoaders("Apply"));
         Assert.DoesNotContain("Apply", Plugin.UserStrings);
         const string edit = "RSyncStageCraft.Core.Actors.Humans.WeaponVisibilityEdit";

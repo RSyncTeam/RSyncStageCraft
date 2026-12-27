@@ -80,6 +80,7 @@ internal sealed class AppearanceWindow
     /// </summary>
     internal void ProcessCompletions()
     {
+        library.ObserveFolders(connection);
         if (connection.HumanLooks.Observe(connection.Service.SelfUserId, connection.Service.SessionSerial))
         {
             Disarm();
@@ -118,7 +119,7 @@ internal sealed class AppearanceWindow
 
     internal void Draw()
     {
-        library.Draw(connection.HumanAppearanceDebug);
+        library.Draw(connection, connection.HumanAppearanceDebug);
     }
 
     internal void DrawUsageOnly()

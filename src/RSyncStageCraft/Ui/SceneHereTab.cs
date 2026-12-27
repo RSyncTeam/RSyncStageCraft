@@ -26,6 +26,7 @@ internal sealed class SceneHereTab
     private readonly Func<ClientPlace?> location;
     private readonly MainWindowNavigation navigation;
     private readonly SelectionCoordinator selection;
+    private readonly FurnitureIcons icons;
     private readonly SceneSearch actorSearch = new();
     private readonly SceneSearch furnishingSearch = new();
     private readonly DistanceOrder<SceneHereRow> actorOrder = new(r => r.State);
@@ -34,8 +35,9 @@ internal sealed class SceneHereTab
     private readonly ListFollow furnishingsFollow = new();
 
     internal SceneHereTab(PluginConnection connection, Func<ClientPlace?> location, MainWindowNavigation navigation,
-        SelectionCoordinator selection, Func<PlayerPose?> pose)
+        SelectionCoordinator selection, Func<PlayerPose?> pose, FurnitureIcons icons)
     {
+        this.icons = icons;
         this.pose = pose;
         this.connection = connection;
         this.location = location;
@@ -70,15 +72,12 @@ internal sealed class SceneHereTab
             var (actorRows, _) = SceneHere.Split(rows);
             var combined = actorRows.Concat(furnishingRows);
             DrawFilter(combined);
-            menu.DrawOrder();
-            DrawRows(menu, "##scene-here-actors", actorRows, actorsFollow, actorSearch, "Search actors",
-                SceneHere.ActorCounts(actorRows, ActorCapacityPolicy.ActiveMaximumActorsPerScene));
-            ImGui.Spacing();
-            ImGui.TextUnformatted(FurnishingsTitle);
-            var counts = SceneHere.FurnishingCounts(furnishingRows);
-            PanelWidgets.NextButton(counts);
-            DrawRows(menu, "##scene-here-furnishings", furnishingRows, furnishingsFollow, furnishingSearch, "Search furniture and lights",
-                counts);
+            ImGui.Separator();
+            PanelWidgets.Heading("Actors",$"{actorRows.Count} / {ActorCapacityPolicy.ActiveMaximumActorsPerScene}");
+            DrawRows(menu, "##scene-here-actors", actorRows, actorsFollow, actorSearch, "Search actors");
+            ImGui.Separator();
+            PanelWidgets.Heading(FurnishingsTitle,SceneHere.FurnishingCounts(furnishingRows));
+            DrawRows(menu, "##scene-here-furnishings", furnishingRows, furnishingsFollow, furnishingSearch, "Search furniture and lights");
             DrawEditor(combined);
         }
         DrawNotDrawn();
@@ -130,7 +129,7 @@ internal sealed class SceneHereTab
         }
         if(actorSearch.Active || furnishingSearch.Active || filter.Choice!=PlacedBy.Everyone)
         {
-            ImGui.SameLine();
+            PanelWidgets.NextButton("Clear filters");
             if(ImGui.SmallButton("Clear filters"))
             {
                 filter.Choice=PlacedBy.Everyone;
@@ -148,15 +147,20 @@ internal sealed class SceneHereTab
     }
 
     private void DrawRows(ObjectRowMenu menu, string listId, IReadOnlyList<SceneHereRow> rows, ListFollow follow,
-        SceneSearch search, string hint, string counts)
+        SceneSearch search, string hint)
     {
         var total = rows.Count;
         var self = connection.Service.SelfUserId;
         var active = rows.FirstOrDefault(row => row.ObjectId == selection.Selected);
         bool Visible(SceneHereRow row) => filter.Accepts(row, self) && SceneFilter.Matches(row, search);
-        ImGui.TextUnformatted(counts);
         if (follow == furnishingsFollow) menu.DrawVisibilitySummary();
-        search.Draw(listId, hint);
+        // Both lists share the saved sort setting. Give the popups independent IDs.
+        using (ImRaii.PushId(listId))
+        {
+            if (follow == furnishingsFollow) menu.DrawSortButton();
+            else menu.DrawOrder();
+            search.Draw(listId,hint,compact:true);
+        }
         if (search.Changed)
             follow.Recheck();
         if (active is not null && !Visible(active) && PanelWidgets.Reveal(active.Name, listId))
@@ -206,18 +210,22 @@ internal sealed class SceneHereTab
                 : null;
             var mine = self is { IsValid: true } && row.PlacedBy == self;
             var access = row.Tab == MainTab.Actors ? mine ? "Yours" : "Read only"
-                : self is not { IsValid: true } ? "Shared" : mine ? "Shared · You" : "Shared · Other";
+                : self is not { IsValid: true } ? "Shared" : mine ? "Shared Â· You" : "Shared Â· Other";
             var kind = stage ?? row.DisplayKind;
-            var tip = $"{row.Name} · {SceneHere.KindText(row, stage)} · {row.Ownership}";
-            if (row.State is { } item) menu.DrawEye(item, Row);
-            if (row.State is LightState light)
+            var tip = $"{row.Name} Â· {SceneHere.KindText(row, stage)} Â· {row.Ownership}";
+            if (row.State is FurnitureState furniture)
+            {
+                icons.Draw(connection.Resolver.Catalog.Find(furniture.FurnitureIdentity).Row?.IconId ?? 0, Row);
+                ImGui.SameLine();
+            }
+            else if (row.State is LightState light)
             {
                 PanelWidgets.LightSwatch(light, Row);
                 var distance = player is null ? (float?)null : Vector3.Distance(player.Position, LightLocalObjectHost.PositionOf(light));
-                kind = distance is { } d ? $"{d:0.#} y · {light.Range:0.#} y range" : $"{light.Range:0.#} y range";
-                tip += $"\n{PanelWidgets.LightDetail(light, distance)} · {PanelWidgets.LightTooltip(light)}";
+                kind = distance is { } d ? $"Light Â· {d:0.#} y Â· {light.Range:0.#} y range" : $"Light Â· {light.Range:0.#} y range";
+                tip += $"\n{PanelWidgets.LightDetail(light, distance)} Â· {PanelWidgets.LightTooltip(light)}";
             }
-            if (row.State is { } state && menu.Row(state, isSelected, row.Name, kind, access, Row, tip))
+            if (row.State is { } state && menu.Row(state, isSelected, row.Name, kind, access, Row, tip, PanelWidgets.Category(row.Kind)))
                 selection.Select(isSelected ? null : row.ObjectId);
         });
     }
@@ -235,7 +243,7 @@ internal sealed class SceneHereTab
         if (reports.Count == 0 && omitted == 0)
             return;
         ImGui.Spacing();
-        ImGui.TextColored(Bad, $"Warning · Not drawn on this client ({reports.Count + omitted})");
+        ImGui.TextColored(Bad, $"Warning Â· Not drawn on this client ({reports.Count + omitted})");
         if (!ImGui.CollapsingHeader("Rendering details and retry")) return;
         foreach (var report in reports)
         {

@@ -261,13 +261,16 @@ internal sealed partial class FurnitureWindow
             return;
         if (ImGui.IsWindowAppearing())
             ImGui.SetKeyboardFocusHere();
-        catalogSearch.Draw("catalogue", "Search furniture");
+        catalogSearch.Draw("catalogue", "Search furniture",compact:true);
         SourceRadio("All", FurnitureSourceFilter.All);
         ImGui.SameLine();
         SourceRadio("Indoor", FurnitureSourceFilter.Indoor);
         ImGui.SameLine();
         SourceRadio("Outdoor", FurnitureSourceFilter.Outdoor);
-        ImGui.Checkbox("Favorites only", ref favoritesOnly);
+        using (ImRaii.PushColor(ImGuiCol.Text,favoritesOnly ? AppearanceTools.Gold : ImGui.GetStyle().Colors[(int)ImGuiCol.Text]))
+            if (AppearanceTools.Icon(Dalamud.Interface.FontAwesomeIcon.Star,"favorite-filter",
+                favoritesOnly ? "Favorites only. Click to show all." : "Show favorites only"))
+                favoritesOnly=!favoritesOnly;
         ImGui.SameLine();
         if (ImGui.SmallButton("Rescan"))
         {
@@ -281,7 +284,7 @@ internal sealed partial class FurnitureWindow
         var changed = browser.SetFilter(catalogSearch.Query, sourceFilter, favoritesOnly ? Preferences.Favorites : null);
         var rows = browser.Rows;
         if (browser.Remaining > 0)
-            ImGui.TextDisabled($"Checking compatibility… {browser.Remaining} left");
+            ImGui.TextDisabled($"Checking compatibilityâ€¦ {browser.Remaining} left");
         if (rows.Count == 0)
         {
             if (browser.Remaining > 0) return;
@@ -300,7 +303,7 @@ internal sealed partial class FurnitureWindow
             var detail = categories.Value.For(row) is { } category
                 ? $"{category} / {SourceName(row.Source)}" : SourceName(row.Source);
             if (browser.SoundUnavailable(row.Identity))
-                detail += " · Sound unavailable";
+                detail += " Â· Sound unavailable";
             DrawStar(row.Identity);
             ImGui.SameLine();
             if (RowSelectable(row.Identity, browser.Selected == row, height, row.IconId, row.Name, detail))
@@ -329,7 +332,7 @@ internal sealed partial class FurnitureWindow
     {
         var selected = browser.Selected;
         var target = pose()?.NewPlacement(here);
-        var blocked = checkingPreview != null ? "Checking furniture…"
+        var blocked = checkingPreview != null ? "Checking furnitureâ€¦"
             : selected is null || selectedSupport is null
             ? "Choose an item to preview."
             : PlaceBlock.Reason(connected, target is not null,
@@ -380,15 +383,21 @@ internal sealed partial class FurnitureWindow
 
     private void DrawPlaced(SceneLocation? here, ObjectRowMenu menu)
     {
-        ImGui.TextUnformatted("Furniture and lights here");
         if (here is not { } place)
         {
+            ImGui.TextUnformatted("Furniture and lights here");
             ImGui.TextDisabled("Unknown location.");
             return;
         }
 
+        var snapshot=connection.Runtime.DesiredLocalObjects();
+        var placed=placedRows.Read(snapshot,place,placedSearch.Query,MatchesSearch);
+        var lights=placedRows.Lights;
+        var total=placedRows.Total;
+        PanelWidgets.Heading("Furniture and lights here",$"Furniture {total-lights} Â· Lights {lights}",
+            $"{connection.Objects.OwnedCount} drawn on this client.");
         menu.DrawOrder();
-        placedSearch.Draw("furniture-here", "Search furniture and lights");
+        placedSearch.Draw("furniture-here", "Search furniture and lights",compact:true);
         if (placedSearch.Changed)
             follow.Recheck();
         if (placedSearch.Active && SelectedHere(selection.Selected, place) is { } selected && !MatchesSearch(selected)
@@ -397,12 +406,9 @@ internal sealed partial class FurnitureWindow
             placedSearch.Clear();
             follow.Recheck();
         }
-        var placed = placedRows.Read(connection.Runtime.DesiredLocalObjects(), place, placedSearch.Query, MatchesSearch);
-        var lights = placedRows.Lights;
-        var total = placedRows.Total;
-        var prefix = placed.Length < total ? $"{placed.Length} shown · " : string.Empty;
-        ImGui.TextDisabled($"{prefix}Furniture {total - lights} · Lights {lights}");
-        HumanLookControls.Info($"{connection.Objects.OwnedCount} drawn on this client.");
+        if (placedSearch.Changed)
+            placed=placedRows.Read(snapshot,place,placedSearch.Query,MatchesSearch);
+        if (placed.Length<total) ImGui.TextDisabled($"{placed.Length} shown");
         menu.DrawVisibilitySummary();
         if (placed.Length == 0)
         {
@@ -430,12 +436,11 @@ internal sealed partial class FurnitureWindow
                     if (placed[index] is LightState light)
                     {
                         using var id = ImRaii.PushId(light.ObjectId.Value.ToString("N"));
-                        menu.DrawEye(light, PlacedRow);
                         var distance = player is null ? (float?)null : Vector3.Distance(player.Position, LightLocalObjectHost.PositionOf(light));
                         PanelWidgets.LightSwatch(light, PlacedRow);
                         var range = $"{light.Range:0.##} y range";
-                        if (menu.Row(light, isSelected, "Point light", distance is { } d ? $"{d:0.0} y away" : "Light", range,
-                                PlacedRow, $"{PanelWidgets.LightDetail(light, distance)} · {PanelWidgets.LightTooltip(light)}"))
+                        if (menu.Row(light, isSelected, "Point light", distance is { } d ? $"Light Â· {d:0.0} y" : "Light", range,
+                                PlacedRow, $"{PanelWidgets.LightDetail(light, distance)} Â· {PanelWidgets.LightTooltip(light)}",PanelWidgets.Category(SceneHere.LightKind)))
                             selection.Select(isSelected ? null : light.ObjectId);
                         return;
                     }
@@ -445,10 +450,9 @@ internal sealed partial class FurnitureWindow
                         ? $"facing {FurnitureEditor.YawDegrees(furniture.Rotation):0} deg"
                         : $"{Vector3.Distance(player.Position, PositionOf(furniture)):0.0} y away";
                     using var scope = ImRaii.PushId(furniture.ObjectId.Value.ToString("N"));
-                    menu.DrawEye(furniture, PlacedRow);
                     icons.Draw(row?.IconId ?? 0, PlacedRow);
                     ImGui.SameLine();
-                    if (menu.Row(furniture, isSelected, row?.Name ?? furniture.FurnitureIdentity, "Furniture", detail, PlacedRow))
+                    if (menu.Row(furniture, isSelected, row?.Name ?? furniture.FurnitureIdentity, "Furniture", detail, PlacedRow, categoryColor:PanelWidgets.Category(SceneHere.FurnitureKind)))
                         selection.Select(isSelected ? null : furniture.ObjectId);
                 });
             }
@@ -704,7 +708,7 @@ internal sealed partial class FurnitureWindow
         var opening = ImGui.IsWindowAppearing();
         if (opening)
             ImGui.SetKeyboardFocusHere();
-        dyeSearch.Draw("dye-search", "Search dyes by name or ID");
+        dyeSearch.Draw("dye-search", "Search dyes by name or ID",compact:true);
         if (DyeEntry("##dye-0", null, "Default (undyed)", furniture.Stain == 0))
         {
             PickDye(furniture, 0);
