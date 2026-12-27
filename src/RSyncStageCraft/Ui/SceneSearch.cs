@@ -25,18 +25,18 @@ internal sealed class SceneSearch
 
     internal void Clear() => Set(string.Empty);
 
-    internal void Draw(string id, string hint)
+    internal void Draw(string id, string hint, bool compact=false)
     {
         using var scope = ImRaii.PushId(id);
         var style = ImGui.GetStyle();
-        var reserve = ImGui.CalcTextSize("Clear").X + 2 * style.FramePadding.X + style.ItemSpacing.X;
+        var reserve = compact ? ImGui.GetFrameHeight()+style.ItemSpacing.X : ImGui.CalcTextSize("Clear").X + 2 * style.FramePadding.X + style.ItemSpacing.X;
         ImGui.SetNextItemWidth(Math.Max(1, ImGui.GetContentRegionAvail().X - reserve));
         Changed = false;
         if (ImGui.InputTextWithHint("##search", hint, ref input, 96))
             Set(input);
         ImGui.SameLine();
         using (ImRaii.Disabled(input.Length == 0))
-            if (ImGui.Button("Clear"))
+            if (compact ? AppearanceTools.Icon(Dalamud.Interface.FontAwesomeIcon.Times,"clear","Clear search") : ImGui.Button("Clear"))
                 Clear();
     }
 

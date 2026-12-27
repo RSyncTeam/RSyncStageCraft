@@ -79,7 +79,7 @@ internal sealed class ActorWindow
         {
             pickerContext = now;
             creatureName="";
-            humans.ResetPicker();
+            humans.SyncPickerContext();
             selectedBase = null;
             targetMessage = null;
             creatureSearch.Clear();
@@ -103,8 +103,10 @@ internal sealed class ActorWindow
         if (navigation.HumanPlacement)
         {
             humans.DrawPlace(connected, here, CreaturesHere(here));
-            if (ImGui.Button("Open Appearances"))
+            PanelWidgets.NextButton("Open Appearances");
+            if (ImGui.SmallButton("Open Appearances"))
                 navigation.Request(MainTab.Appearances);
+            HumanLookControls.ItemTooltip("Save your current look on this PC or manage your saved appearances.");
         }
         else
             DrawCatalogue(connected, here);
@@ -257,7 +259,7 @@ internal sealed class ActorWindow
             return;
         if (ImGui.IsWindowAppearing())
             ImGui.SetKeyboardFocusHere();
-        creatureSearch.Draw("creature-search", "Name, model (m0024) or #row");
+        creatureSearch.Draw("creature-search", "Name, model (m0024) or #row",true);
         var search = creatureSearch.Query;
         var changed=ImGui.Checkbox("Favorites",ref favoritesOnly);
         for(int i=0;i<3;i++)
@@ -327,12 +329,16 @@ internal sealed class ActorWindow
         blocked ??= coexistence;
         using (ImRaii.Disabled(blocked is not null || Volatile.Read(ref pending) > 0))
         {
-            ImGui.InputTextWithHint("##creatureName","Shared name (optional)",ref creatureName,256);
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted("Actor name:");
+            if (ImGui.GetContentRegionAvail().X>UiText.Scaled(240)) ImGui.SameLine();
+            ImGui.SetNextItemWidth(-1);
+            ImGui.InputTextWithHint("##creatureName","Optional",ref creatureName,256);
             var proposed=creatureName;
             var label=string.IsNullOrWhiteSpace(proposed) ? null : proposed.Trim();
             if (!ObjectNamePatch.ValidName(label))
                 ImGui.TextColored(Bad,"Choose up to 48 characters without ## or control characters.");
-            else if (ImGui.Button("Place creature") && target is { } placement)
+            else if (ImGui.Button("Place creature",new Vector2(Math.Max(UiText.Scaled(96),ImGui.CalcTextSize("Place creature").X+2*ImGui.GetStyle().FramePadding.X),0)) && target is { } placement)
             {
                 Send(connection.Editor.PlaceActorAsync(here, baseId, placement.Position, placement.Rotation, customName:label),
                     $"Placed {name}.", submittedName:proposed);
@@ -347,6 +353,7 @@ internal sealed class ActorWindow
 
     private void DrawPlaced(SceneLocation? here, ObjectRowMenu menu)
     {
+        var end=ImGui.GetCursorPosX()+ImGui.GetContentRegionAvail().X;
         ImGui.TextUnformatted(ActorsHereTitle);
         if (here is not { } place)
         {
@@ -358,16 +365,18 @@ internal sealed class ActorWindow
         var humansHere = humans.Here(here);
         // Rows only with the human host composed (as before); the count is the scene's either way.
         IReadOnlyList<HumanActorState> humanRows = humans.Available ? humansHere : Array.Empty<HumanActorState>();
-        ImGui.SameLine();
-        ImGui.TextDisabled(ActorsHereCounts.Text(humansHere.Count, placed.Length));
-        HumanLookControls.Info($"{connection.Objects.Actors?.OwnedCount ?? 0} creatures drawn on this client.");
+        HumanLookControls.Info($"{ActorsHereCounts.Text(humansHere.Count,placed.Length)}\n{connection.Objects.Actors?.OwnedCount ?? 0} creatures drawn on this client.");
+        var count=$"{humansHere.Count+placed.Length} / {ActorCapacityPolicy.ActiveMaximumActorsPerScene}";
+        var countX=end-ImGui.CalcTextSize(count).X;
+        if (countX>ImGui.GetCursorPosX()+UiText.Scaled(135)) ImGui.SameLine(countX);
+        ImGui.TextDisabled(count);
         if (ActorNotices.Hidden(connection.CurrentSuppression) is { } hidden)
             ImGui.TextColored(Waiting, hidden);
         if (ActorNotices.LeftUntouched(connection.Objects.Actors?.Abandoned.Count ?? 0) is { } orphaned)
             ImGui.TextColored(new Vector4(1f, 0.75f, 0.3f, 1f), orphaned);
         var total = humanRows.Count + placed.Length;
         menu.DrawOrder();
-        placedSearch.Draw("actors-here", "Search actors");
+        placedSearch.Draw("actors-here", "Search actors",true);
         if (placedSearch.Changed)
             follow.Recheck();
         if (placedSearch.Active)
@@ -458,7 +467,7 @@ internal sealed class ActorWindow
         ActorStatusDots.Draw(dot, PlacedRow);
         var name = NameOf(actor);
         if (menu.Row(actor, isSelected, name, NonHumanKind, IsMine(actor, self) ? "Yours" : "Read only", PlacedRow,
-                $"{name} · {detail} · {owner}\n{dot.Reason}"))
+                $"{name} · {detail} · {owner}\n{dot.Reason}",new Vector4(.73f,.9f,.65f,1)))
             selection.Select(isSelected ? null : actor.ObjectId);
     }
 

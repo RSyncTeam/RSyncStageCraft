@@ -8,6 +8,32 @@ namespace RSyncStageCraft.Ui;
 /// <summary>Shared layout for the searchable lists. Draw names literally, including ImGui ID separators.</summary>
 internal static class PanelWidgets
 {
+    internal static Vector4 Category(string kind) => kind switch
+    {
+        SceneHere.HumanKind => AppearanceTools.Sky,
+        SceneHere.ActorKind => new(.73f,.9f,.65f,1),
+        SceneHere.LightKind => AppearanceTools.Gold,
+        SceneHere.FurnitureKind => new(.84f,.79f,1,1),
+        _ => Vector4.One
+    };
+
+    // Keep the whole count visible at high font scales, even if it needs its own line.
+    internal static float CountOffset(float width,float used,float count,float gap) =>
+        width >= used+gap+count ? width-count : -1;
+
+    internal static void Heading(string title,string count,string? tip=null)
+    {
+        var start=ImGui.GetCursorPosX();
+        var left=ImGui.GetCursorScreenPos().X;
+        var width=ImGui.GetContentRegionAvail().X;
+        ImGui.TextUnformatted(title);
+        if (tip!=null) HumanLookControls.Info(tip);
+        var offset=CountOffset(width,ImGui.GetItemRectMax().X-left,ImGui.CalcTextSize(count).X,
+            ImGui.GetStyle().ItemSpacing.X);
+        if (offset>=0) ImGui.SameLine(start+offset);
+        ImGui.TextDisabled(count);
+    }
+
     internal static void PickerSize()
     {
         var size = Vector2.Min(new Vector2(UiText.Scaled(400), UiText.Scaled(320)), ImGui.GetMainViewport().Size * .9f);
@@ -48,7 +74,7 @@ internal static class PanelWidgets
         return Shorten(text, lo);
     }
 
-    internal static bool Row(bool selected, string name, string middle, string right, float height, string? tooltip = null, bool actions = false)
+    internal static bool Row(bool selected, string name, string middle, string right, float height, string? tooltip = null, bool actions = false, Vector4? categoryColor=null)
     {
         var start = ImGui.GetCursorPos();
         var width = ImGui.GetContentRegionAvail().X;
@@ -69,7 +95,8 @@ internal static class PanelWidgets
         ImGui.SetCursorPos(new Vector2(start.X, y));
         ImGui.TextUnformatted(Fit(name, first - gap));
         ImGui.SetCursorPos(new Vector2(start.X + first, y));
-        ImGui.TextUnformatted(Fit(middle, last - first - gap));
+        if (categoryColor is { } tint) ImGui.TextColored(tint,Fit(middle,last-first-gap));
+        else ImGui.TextUnformatted(Fit(middle, last - first - gap));
         ImGui.SetCursorPos(new Vector2(start.X + last, y));
         ImGui.TextUnformatted(Fit(right, width - last - 1));
         ImGui.SetCursorPos(end);

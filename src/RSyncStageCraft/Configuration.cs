@@ -33,6 +33,11 @@ public sealed class Configuration : IPluginConfiguration
     public bool ShareBc7 { get; set; }
     public string? LastMainTab { get; set; }
     public HashSet<uint> FavoriteCreatures { get; set; } = [];
+    public int ExpandedSettings { get; set; } = 1;
+    // Optional virtual folders. Never store physical paths or asset data.
+    public float LibrarySplitRatio { get; set; } = .37f;
+    public bool LibraryFoldersFirst { get; set; } = true;
+    public Dictionary<string,string[]> AppearanceFolders { get; set; } = new();
     public int SceneSort { get; set; }
     public int TransferWarningMb { get; set; } = 500;
 

@@ -1060,6 +1060,43 @@ public sealed class HumanCatalogueTests : IDisposable
     }
 
     [Fact]
+    public async Task FolderMovesCommitTogetherWithoutChangingRevisions()
+    {
+        Directory.CreateDirectory(catalogue);
+        var read=FullRead() with { ProfileAbsent=HumanCatalogueProfileReader.NoActiveProfile,CapturedJob=19 };
+        var library=new AppearanceLibrary(catalogue);
+        var a=await library.SaveAsync("A","Town/Shops","note",Reads(read,read),default);
+        var b=await library.EditAsync(a,"B","Town/Shops/Hats","",true,default,true);
+        var c=await library.EditAsync(a,"C","Township","",true,default,true);
+        var moved=await library.ChangeFolderAsync(b,library.Looks.ToArray(),"town","City",default);
+        Assert.Equal(b with { Folder="City/Shops/Hats" },moved);
+        var saved=new AppearanceLibrary(catalogue).Looks;
+        Assert.Contains(a with { Folder="City/Shops" },saved);
+        Assert.Contains(moved,saved);
+        Assert.Contains(c,saved);
+        await library.ChangeFolderAsync(moved,library.Looks.ToArray(),"City",null,default);
+        Assert.Equal(2,new AppearanceLibrary(catalogue).Looks.Count(x=>x.Folder==""));
+    }
+
+    [Fact]
+    public async Task InvalidOrStaleFolderMoveLeavesDiskAlone()
+    {
+        Directory.CreateDirectory(catalogue);
+        var read=FullRead() with { ProfileAbsent=HumanCatalogueProfileReader.NoActiveProfile,CapturedJob=19 };
+        var library=new AppearanceLibrary(catalogue);
+        var a=await library.SaveAsync("A","Town/Shop","",Reads(read,read),default);
+        var stale=library.Looks.ToArray();
+        await library.EditAsync(a,"B","City","",false,default,true);
+        var before=library.Looks.ToArray();
+        foreach(var target in new[]{"Town/Sub","city",""})
+            await Assert.ThrowsAsync<InvalidOperationException>(()=>library.ChangeFolderAsync(a,before,"Town",target,default));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>library.ChangeFolderAsync(a,stale,"Town","X",default));
+        await Assert.ThrowsAsync<InvalidDataException>(()=>library.ChangeFolderAsync(a,before,"Town","1/2/3/4/5/6/7/8",default));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>library.ChangeFolderAsync(a,before,"Town","X",new CancellationToken(true)));
+        Assert.Equal(before,new AppearanceLibrary(catalogue).Looks.ToArray());
+    }
+
+    [Fact]
     public async Task CopyNamesAreIndependentAndBounded()
     {
         Directory.CreateDirectory(catalogue);

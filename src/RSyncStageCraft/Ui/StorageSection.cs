@@ -23,9 +23,9 @@ internal sealed class StorageSection
     internal const string SavedLooksLabel = "Saved looks: ";
     internal const string DownloadCacheLabel = "Download cache: ";
     internal const string ServerNote =
-        "This PC's storage. See Appearances → Shared looks for server usage.";
+        "For server storage, connect and choose View server usage above.";
     internal const string CacheNote =
-        "Files downloaded for looks that others share. They are kept up to the limit; files a shown actor uses are kept.";
+        "RSC can free unused downloads when the cache fills. Files needed by visible actors stay available.";
 
     internal const string RootLabel = "Root directory##storage-root";
     internal const string OlderDefault = "Settings folder (older default)";
@@ -740,10 +740,20 @@ internal sealed class StorageSection
         var preference = storage.PreferenceView;
         var pending = storage.PreferenceCache.Pending;
         var compressNew = pending ?? preference.On;
+        var firstChoice = pending is null && !preference.Available &&
+            preference.Repair == StoragePreferenceRepair.Wait && preference.Reason == StoragePreferences.NotSetUpReason;
         if (pending is null && preference.Repair == StoragePreferenceRepair.ByHand)
         {
             // Implementation note 3: choosing On or Off cannot repair a link or a folder, so no checkbox is offered for it.
             ImGui.TextDisabled("Compress RSC files: unavailable");
+        }
+        else if (firstChoice)
+        {
+            ImGui.TextUnformatted("Compress new RSC files?");
+            ImGui.SameLine();
+            if (ImGui.SmallButton("On##compression")) { connection.SetCompressNewFiles(true); compressionMessage = null; }
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Off##compression")) { connection.SetCompressNewFiles(false); compressionMessage = null; }
         }
         else if (ImGui.Checkbox("Compress RSC files##storage-compress-new", ref compressNew))
         {
@@ -752,7 +762,9 @@ internal sealed class StorageSection
         }
         // The explanation is a word-wrapped tooltip on a small info marker.
         HumanLookControls.Info(CompressionNote);
-        if (StoragePreferenceCache.Line(preference, pending, storage.PreferenceCache.Waiting) is { } preferenceLine)
+        if (firstChoice)
+            ImGui.TextDisabled("Optional. You can change this later.");
+        else if (StoragePreferenceCache.Line(preference, pending, storage.PreferenceCache.Waiting) is { } preferenceLine)
             ImGui.TextColored(Waiting, preferenceLine);
         if (storage.NeedsUpgradeConfirmation())
         {
