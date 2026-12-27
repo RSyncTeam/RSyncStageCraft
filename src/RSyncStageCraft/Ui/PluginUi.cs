@@ -533,7 +533,7 @@ internal sealed class PluginUi : IDisposable
                 parts.Add(sync);
             if (here is not null)
                 parts.Add(PlaceLabels.Short(here.Location.DescribeLines(here.Names)));
-            ImGui.TextWrapped(string.Join(" Â· ", parts));
+            ImGui.TextWrapped(string.Join(" · ", parts));
             if (here is not null && ImGui.IsItemHovered())
                 ImGui.SetTooltip(PlaceLabels.Full(here.Location.DescribeLines(here.Names)));
             if (StatusStrip.SecondLine(current, DateTimeOffset.UtcNow) is { } second)
@@ -653,7 +653,7 @@ internal sealed class PluginUi : IDisposable
                         else ImGui.TextWrapped("Enter 1 to 10,000 MB.");
                         if(warningDraft!=connection.Configuration.TransferWarningMb.ToString() && ImGui.SmallButton("Revert limit"))
                             warningDraft=connection.Configuration.TransferWarningMb.ToString();
-                        ImGui.TextWrapped("Warnings only count new uploads and wonâ€™t pause sharing.");
+                        ImGui.TextWrapped("Warnings only count new uploads and won’t pause sharing.");
                     }
                     break;
                 case SettingsSection.Plugins:
@@ -678,7 +678,7 @@ internal sealed class PluginUi : IDisposable
         private void DrawServer()
         {
             var current = connection.Service.Status;
-            ImGui.TextUnformatted($"Server Â· {StatusStrip.StateName(current.State)}");
+            ImGui.TextUnformatted($"Server · {StatusStrip.StateName(current.State)}");
             if (StatusStrip.Host(connection.Configuration.ServerEndpoint) is { } host)
                 ImGui.TextWrapped(host);
             if (current.IsConnected)
@@ -735,7 +735,7 @@ internal sealed class PluginUi : IDisposable
             ImGui.Separator();
             if (!forgetKey)
             {
-                if (ImGui.SmallButton("Forget saved keyâ€¦"))
+                if (ImGui.SmallButton("Forget saved key…"))
                     forgetKey = true;
                 return;
             }

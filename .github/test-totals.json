@@ -3,11 +3,11 @@
   "Release": {
     "RSyncStageCraft.Client.Tests": 3219,
     "RSyncStageCraft.Protocol.Tests": 521,
-    "RSyncStageCraft.Plugin.Tests": 927
+    "RSyncStageCraft.Plugin.Tests": 928
   },
   "Debug": {
     "RSyncStageCraft.Client.Tests": 3219,
     "RSyncStageCraft.Protocol.Tests": 521,
-    "RSyncStageCraft.Plugin.Tests": 966
+    "RSyncStageCraft.Plugin.Tests": 967
   }
 }
