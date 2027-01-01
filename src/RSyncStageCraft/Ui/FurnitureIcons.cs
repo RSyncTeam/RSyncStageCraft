@@ -46,7 +46,7 @@ internal sealed class FurnitureIcons(ITextureProvider textures)
         draw.AddText(min + (extent - glyphSize) / 2, ImGui.GetColorU32(ImGuiCol.TextDisabled), glyph);
     }
 
-    private IDalamudTextureWrap? TryGet(uint iconId)
+    internal IDalamudTextureWrap? TryGet(uint iconId)
     {
         if (iconId == 0)
             return null;

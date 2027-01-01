@@ -20,10 +20,10 @@ public static class AuthenticationMessageCodec
     /// <c>userId</c> (any valid <see cref="RscUserId"/>: at most
     /// <see cref="ProtocolLimits.MaximumIdentifierLength"/> UTF-16 units) and an
     /// optional <c>displayName</c> (at most <see cref="RscDisplayName.MaximumUtf8Bytes"/>
-    /// UTF-8 bytes, so at most that many UTF-16 units). Worst case: 167 bytes of
+    /// UTF-8 bytes, so at most that many UTF-16 units). Budget 208 bytes of
     /// fixed text with every number at long.MaxValue and both strings empty,
     /// plus at most 6 escaped bytes per UTF-16 unit of either string
-    /// (6 × 256 + 6 × 64 = 1920), so 2087; rounded up to 2304.
+    /// (6 × 256 + 6 × 64 = 1920), so 2128; rounded up to 2304.
     /// </summary>
     public const int MaximumResponseBytes = 2304;
 
@@ -35,6 +35,9 @@ public static class AuthenticationMessageCodec
         // no intermediate credential string or JSON writer buffer is created.
         ReadOnlySpan<byte> prefix = "{\"version\":1,\"credential\":\""u8;
         var suffix = Encoding.UTF8.GetBytes("\",\"protocolVersion\":" + hello.ProtocolVersion.ToString(CultureInfo.InvariantCulture) +
+            (hello.ProtocolVersion == ProtocolConstants.CurrentVersion
+                ? ",\"poseCatalogRevision\":" + HumanBodyPose.CatalogRevision.ToString(CultureInfo.InvariantCulture)
+                : string.Empty) +
             ",\"penumbraReady\":" + BooleanText(readiness.PenumbraReady) + ",\"glamourerReady\":" + BooleanText(readiness.GlamourerReady) +
             ",\"ipcReady\":" + BooleanText(readiness.IpcReady) + "}");
         var bytes = new byte[prefix.Length + credential.Length + suffix.Length];
@@ -46,8 +49,13 @@ public static class AuthenticationMessageCodec
     }
 
     public static bool TryReadRequest(ReadOnlySpan<byte> bytes, Span<char> credential,
-        out HelloMessage hello, out ReadinessMessage readiness)
+        out HelloMessage hello, out ReadinessMessage readiness) =>
+        TryReadRequest(bytes, credential, out hello, out readiness, out _);
+
+    internal static bool TryReadRequest(ReadOnlySpan<byte> bytes, Span<char> credential,
+        out HelloMessage hello, out ReadinessMessage readiness, out bool catalogMismatch)
     {
+        catalogMismatch = false;
         hello = default;
         readiness = default;
         if (bytes.IsEmpty || bytes.Length > MaximumRequestBytes || credential.Length != AccessKeyCredentialFormat.CredentialLength)
@@ -58,6 +66,7 @@ public static class AuthenticationMessageCodec
             if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
                 return false;
             var seen = 0;
+            int? revision = null;
             var protocol = 0;
             var penumbra = false;
             var glamourer = false;
@@ -66,7 +75,8 @@ public static class AuthenticationMessageCodec
             {
                 var field = reader.ValueTextEquals("version"u8) ? 1 : reader.ValueTextEquals("credential"u8) ? 2 :
                     reader.ValueTextEquals("protocolVersion"u8) ? 4 : reader.ValueTextEquals("penumbraReady"u8) ? 8 :
-                    reader.ValueTextEquals("glamourerReady"u8) ? 16 : reader.ValueTextEquals("ipcReady"u8) ? 32 : 0;
+                    reader.ValueTextEquals("glamourerReady"u8) ? 16 : reader.ValueTextEquals("ipcReady"u8) ? 32 :
+                    reader.ValueTextEquals("poseCatalogRevision"u8) ? 64 : 0;
                 if (field == 0 || (seen & field) != 0 || !reader.Read())
                     return false;
                 seen |= field;
@@ -86,10 +96,17 @@ public static class AuthenticationMessageCodec
                     case 8: penumbra = reader.GetBoolean(); break;
                     case 16: glamourer = reader.GetBoolean(); break;
                     case 32: ipc = reader.GetBoolean(); break;
+                    case 64: revision = reader.GetInt32(); break;
                 }
             }
-            if (seen != 63 || reader.TokenType != JsonTokenType.EndObject || reader.Read())
+            if ((seen & 63) != 63 || reader.TokenType != JsonTokenType.EndObject || reader.Read())
                 return false;
+            // Leave older protocols to the existing protocol-upgrade refusal.
+            if (protocol == ProtocolConstants.CurrentVersion && revision != HumanBodyPose.CatalogRevision)
+            {
+                catalogMismatch = true;
+                return false;
+            }
             hello = new(protocol);
             readiness = new(penumbra, glamourer, ipc);
             return true;
@@ -107,11 +124,16 @@ public static class AuthenticationMessageCodec
         var user = authorization.UserId is { } id ? ",\"userId\":" + JsonSerializer.Serialize(id) : string.Empty;
         var name = authorization.DisplayName is { } display ? ",\"displayName\":" + JsonSerializer.Serialize(display) : string.Empty;
         return Encoding.UTF8.GetBytes(FormattableString.Invariant(
-            $"{{\"version\":1,\"status\":\"authorized\",\"sessionId\":{authorization.SessionId},\"generation\":{authorization.Generation},\"connectionEpoch\":{authorization.ConnectionEpoch}{user}{name}}}"));
+            $"{{\"version\":1,\"status\":\"authorized\",\"sessionId\":{authorization.SessionId},\"generation\":{authorization.Generation},\"connectionEpoch\":{authorization.ConnectionEpoch},\"poseCatalogRevision\":{HumanBodyPose.CatalogRevision}{user}{name}}}"));
     }
 
-    public static bool TryReadAuthorization(ReadOnlySpan<byte> bytes, out AuthorizeMessage authorization)
+    public static bool TryReadAuthorization(ReadOnlySpan<byte> bytes, out AuthorizeMessage authorization) =>
+        TryReadAuthorization(bytes, out authorization, out _);
+
+    public static bool TryReadAuthorization(ReadOnlySpan<byte> bytes, out AuthorizeMessage authorization,
+        out bool catalogMismatch)
     {
+        catalogMismatch = false;
         authorization = default;
         if (bytes.IsEmpty || bytes.Length > MaximumResponseBytes)
             return false;
@@ -121,6 +143,7 @@ public static class AuthenticationMessageCodec
             if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
                 return false;
             var seen = 0;
+            int? revision = null;
             long session = 0, generation = 0, epoch = 0;
             string? user = null;
             string? displayName = null;
@@ -130,7 +153,8 @@ public static class AuthenticationMessageCodec
                     reader.ValueTextEquals("sessionId"u8) ? 4 : reader.ValueTextEquals("generation"u8) ? 8 :
                     reader.ValueTextEquals("connectionEpoch"u8) ? 16 :
                     reader.ValueTextEquals("userId"u8) ? 32 :
-                    reader.ValueTextEquals("displayName"u8) ? 64 : 0;
+                    reader.ValueTextEquals("displayName"u8) ? 64 :
+                    reader.ValueTextEquals("poseCatalogRevision"u8) ? 128 : 0;
                 if (field == 0 || (seen & field) != 0 || !reader.Read()) return false;
                 seen |= field;
                 switch (field)
@@ -140,6 +164,7 @@ public static class AuthenticationMessageCodec
                     case 4: session = reader.GetInt64(); break;
                     case 8: generation = reader.GetInt64(); break;
                     case 16: epoch = reader.GetInt64(); break;
+                    case 128: revision = reader.GetInt32(); break;
                     case 32:
                         if (reader.TokenType != JsonTokenType.String) return false;
                         user = reader.GetString();
@@ -155,6 +180,11 @@ public static class AuthenticationMessageCodec
             // server always sends userId); every other field is required.
             if ((seen & 31) != 31 || reader.TokenType != JsonTokenType.EndObject || reader.Read() || !IsValid(result))
                 return false;
+            if (revision != HumanBodyPose.CatalogRevision)
+            {
+                catalogMismatch = true;
+                return false;
+            }
             authorization = result;
             return true;
         }

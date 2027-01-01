@@ -90,7 +90,7 @@ internal sealed class PluginUi : IDisposable
         // Object controls draws the furniture and actor tabs' editors; the tabs and Scene here draw their lists.
         var icons = new FurnitureIcons(textures);
         furnitureWindow = new FurnitureWindow(connection, icons, location, pose, selection);
-        actorWindow = new ActorWindow(connection, location, pose, selection, navigation);
+        actorWindow = new ActorWindow(connection, location, pose, selection, navigation, icons);
         mainWindow = new PluginMainWindow(
             status,
             connection,

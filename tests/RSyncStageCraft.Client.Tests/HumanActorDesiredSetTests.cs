@@ -17,6 +17,29 @@ public sealed class HumanActorDesiredSetTests
             new Vector3State(x, 0, 0), 0, HumanWeaponVisibility.Hidden);
 
     [Fact]
+    public void PoseCompletionAndOrderedEventsConvergeAcrossTwoReplicasAndRejoin()
+    {
+        var earlier = Human(revision:7) with { AppearanceRevision = 4 };
+        var chair = earlier with { Revision = new(8), BodyPose="chair" };
+        var idle = chair with { Revision = new(9), BodyPose="idle" };
+        var owner = new HumanActorDesiredSet();
+        var peer = new HumanActorDesiredSet();
+        owner.ApplySnapshot(SessionA,[earlier]);
+        peer.ApplySnapshot(SessionB,[earlier]);
+        Assert.Equal(HumanActorDesiredStatus.Accepted,owner.Advance(SessionA,chair));
+        Assert.Equal(HumanActorDesiredStatus.Unchanged,owner.Advance(SessionA,chair));
+        Assert.Equal(HumanActorDesiredStatus.Accepted,peer.Advance(SessionB,chair));
+        Assert.Equal(owner.Read().Humans,peer.Read().Humans);
+        Assert.Equal(HumanActorDesiredStatus.Invalid,peer.Advance(SessionB,chair with { BodyPose="sleep" }));
+        peer.ApplySnapshot(new(2,3,4),[chair]);
+        Assert.Equal(owner.Read().Humans,peer.Read().Humans);
+        Assert.Equal(HumanActorDesiredStatus.Accepted,owner.Advance(SessionA,idle));
+        Assert.Equal(HumanActorDesiredStatus.StaleRevision,owner.Advance(SessionA,chair));
+        peer.ApplySnapshot(new(2,4,4),[idle]);
+        Assert.Equal(owner.Read().Humans,peer.Read().Humans);
+    }
+
+    [Fact]
     public void LiveAndReplacementSnapshotAgreeAndOnlyNewMarkersChangeTheBundle()
     {
         var original = Human();

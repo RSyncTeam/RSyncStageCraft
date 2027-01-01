@@ -68,11 +68,12 @@ public sealed record HumanActorState(
     // Zero is the initial appearance. On explicit replacement the authority
     // stamps the resulting object revision, even for an identical bundle.
     public long AppearanceRevision { get; init; }
+    public string BodyPose { get; init; } = HumanBodyPose.Idle;
 
     public override RscObjectKind Kind => RscObjectKind.Human;
 
     public override bool IsValid =>
-        CommonIsValid && AppearanceRevision >= 0 && AppearanceRevision <= Revision.Value &&
+        CommonIsValid && HumanBodyPose.IsKnown(BodyPose) && AppearanceRevision >= 0 && AppearanceRevision <= Revision.Value &&
         OwnerId.IsValid &&
         HumanActorLimits.IsValidBundleId(AppearanceBundleId) &&
         ActorLimits.IsValidPosition(Position) &&
@@ -132,4 +133,24 @@ public sealed record HumanDisplayPatch(HumanWeaponVisibility WeaponVisibility) :
 {
     public override RscObjectKind Kind => RscObjectKind.Human;
     public override bool IsValid => Enum.IsDefined(WeaponVisibility);
+}
+
+/// <summary>Protocol 11 built-in resting poses. Never put game row IDs on the wire.</summary>
+public static class HumanBodyPose
+{
+    public const string Idle = "idle";
+    // Append-only semantic keys. Bump on any change to the admitted catalogue.
+    // Never accept native timeline IDs from the network or a persisted scene.
+    public const int CatalogRevision = 1;
+    public static bool IsKnown(string? key) => key is
+        Idle or "stand1" or "stand2" or "stand3" or "stand4" or "stand5" or "stand6" or
+        "ground" or "ground2" or "ground3" or "ground4" or
+        "chair" or "chair2" or "chair3" or "chair4" or "chair5" or
+        "sleep" or "sleep2" or "sleep3";
+}
+
+public sealed record HumanPosePatch(string BodyPose) : ObjectPatch
+{
+    public override RscObjectKind Kind => RscObjectKind.Human;
+    public override bool IsValid => HumanBodyPose.IsKnown(BodyPose);
 }

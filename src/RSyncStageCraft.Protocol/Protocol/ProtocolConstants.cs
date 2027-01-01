@@ -28,7 +28,8 @@ public static class ProtocolConstants
     // Saved scenes move to scene format 3.
     // Version 9 adds bulk furnishing and light operations. Scene format remains 3.
     // Protocol 10 separates explicit reapplication from ordinary movement.
-    public const int CurrentVersion = 10;
+    // Protocol 11 carries persistent human body poses.
+    public const int CurrentVersion = 11;
 
     /// <summary>
     /// Exactly two players. Used only by the

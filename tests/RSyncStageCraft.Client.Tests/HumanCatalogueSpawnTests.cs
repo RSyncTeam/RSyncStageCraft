@@ -13,7 +13,7 @@ namespace RSyncStageCraft.Tests;
 /// Synthetic identities, fake providers and synthetic files only: no game,
 /// no IPC, no owner data.
 /// </summary>
-public sealed class HumanCatalogueSpawnTests : IDisposable
+public sealed partial class HumanCatalogueSpawnTests : IDisposable
 {
     private const uint Key = 0x5EED1234;
     private const string Prefix = "RSC HV-5 ";
@@ -97,7 +97,7 @@ public sealed class HumanCatalogueSpawnTests : IDisposable
         return new HumanCustomizePlusPayload(read.Profile, read.Counts.Describe());
     }
 
-    private HumanActorBaseline Baseline(IHumanActorBackend? backend = null, Func<(HumanActorPenumbraPackage?, string?, string?)>? package = null)
+    private HumanActorBaseline Baseline(IHumanActorBackend? backend = null, Func<(HumanActorPenumbraPackage?, string?, string?)>? package = null, bool restore = false)
     {
         Action<string> log = recording is { } sink ? sink.Problem : lines.Add;
         glamourerStage = new HumanActorGlamourerStage(glamourer, log, Prefix) { KeySource = () => Key };
@@ -110,7 +110,8 @@ public sealed class HumanCatalogueSpawnTests : IDisposable
             Split = true,
             PackageSource = package ?? (() => (Package(), EntryMeta, null)),
         };
-        return new HumanActorBaseline(backend ?? scene, () => null, log, penumbraStage, glamourerStage, customizePlusStage, worlds, Prefix);
+        return new HumanActorBaseline(backend ?? scene, () => null, log, penumbraStage, glamourerStage, customizePlusStage, worlds, Prefix)
+            { PoseClock = () => poseTime, RestoreSharedPlacement = restore };
     }
 
     /// <summary>A sink that keeps routine lines apart, as the plugin's does; every line also goes to <see cref="lines"/>.</summary>

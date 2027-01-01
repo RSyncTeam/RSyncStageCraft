@@ -245,7 +245,8 @@ internal sealed class PluginConnection
             try
             {
                 var sharedServices = new HumanSharedServices(Storage.Sessions, Editor, () => Service.SelfUserId, () => location.Current?.Scene,
-                    () => Service.Status.State, HumanLooks, () => Service.SessionSerial, Storage.Operations);
+                    () => Service.Status.State, HumanLooks, () => Service.SessionSerial, Storage.Operations, Runtime.HumanActors.Read,
+                    () => framework.IsInFrameworkUpdateThread && !condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.Unconscious]);
                 hv5 = new HumanCatalogueRun(pluginInterface, framework, clientState, condition, objects, data, playerState,
                     paths.ConfigDirectory, Storage.Sessions, Storage.Operations,
                     // Coexistence: the shared human shares the actor limit with creatures, counted exactly as the creature host admits
@@ -512,6 +513,8 @@ internal sealed class PluginConnection
         Configuration.TransferWarningMb=mb;
         SaveConfiguration();
     }
+
+    internal void SaveBodyPreferences() => SaveConfiguration();
 
     private void SaveConfiguration()
     {

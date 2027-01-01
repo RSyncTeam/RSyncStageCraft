@@ -175,10 +175,47 @@ public sealed class ServerConnectionServiceTests
         await runtime.ShutdownAsync();
     }
 
-    [Fact]
-    public async Task SceneProtocol9RecognizedVersionRefusalShowsUpdateWithoutRetry()
+    [Theory]
+    [InlineData("")]
+    [InlineData(",\"poseCatalogRevision\":2")]
+    public async Task MismatchedAuthorizationNeverActivatesOrRetries(string field)
     {
-        const string update = "Update RSyncStageCraft to Protocol 10.";
+        var settings = new Settings(Endpoint, Key, enabled: true);
+        var socket = new ClientAuthenticationCoordinatorTests.ScriptedSocket();
+        var bytes = AuthenticationMessageCodec.EncodeAuthorization(new(2, 3, 4, "synthetic"));
+        var json = System.Text.Encoding.UTF8.GetString(bytes).Replace(",\"poseCatalogRevision\":1", field);
+        socket.Add(System.Text.Encoding.UTF8.GetBytes(json));
+        var runtime = CreateRuntime();
+        var connects = 0;
+        await using var service = new ServerConnectionService(
+            runtime, settings.Read, _ => Task.FromResult(PluginsReady),
+            (_, _) =>
+            {
+                Interlocked.Increment(ref connects);
+                return Task.FromResult<WebSocket>(socket);
+            }, options: SlowNetwork());
+        service.Start();
+        await WaitForAsync(service, status => status.State == ServerConnectionState.SignInRefused, Quick);
+        Assert.Equal("Animation catalogue mismatch. Use matching RSC client and server versions.", service.Status.Detail);
+        Assert.Equal(1, Volatile.Read(ref connects));
+        Assert.False(runtime.Connection.CurrentLease.IsValid);
+        Assert.Equal(0, runtime.ControlIngress.RetainedBindingCount);
+        Assert.Equal(0, runtime.Authentication.Count);
+        Assert.False(socket.BorrowedSend.IsEmpty);
+        Assert.False(socket.BorrowedReceive.IsEmpty);
+        Assert.False(socket.BorrowedSend.Span.ContainsAnyExcept((byte)0));
+        Assert.False(socket.BorrowedReceive.Span.ContainsAnyExcept((byte)0));
+        await service.StopAsync();
+        await runtime.ShutdownAsync();
+    }
+
+    [Theory]
+    [InlineData(10, "This server still uses Protocol 10. Ask the host to update to Protocol 11.")]
+    [InlineData(11, "Update RSyncStageCraft to Protocol 11.")]
+    [InlineData(0, "Animation catalogue mismatch. Use matching RSC client and server versions.")]
+    public async Task RecognizedVersionRefusalShowsUpdateWithoutRetry(int protocol, string detail)
+    {
+        var update = protocol == 0 ? "RSC pose catalogue mismatch." : $"Update RSyncStageCraft to Protocol {protocol}.";
         var settings = new Settings(Endpoint, Key, enabled: true);
         var connects = 0;
         await using var service = new ServerConnectionService(
@@ -196,7 +233,7 @@ public sealed class ServerConnectionServiceTests
             }, options: SlowNetwork());
         service.Start();
         await WaitForAsync(service, status => status.State == ServerConnectionState.SignInRefused, Quick);
-        Assert.Equal(update, service.Status.Detail);
+        Assert.Equal(detail, service.Status.Detail);
         Assert.Equal(1, Volatile.Read(ref connects));
     }
 

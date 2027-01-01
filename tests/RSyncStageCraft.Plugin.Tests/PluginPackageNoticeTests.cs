@@ -70,7 +70,7 @@ public sealed class PluginPackageNoticeTests
     [Fact]
     public void InstallerManifestMatchesThePluginVersionAndReleaseIcon()
     {
-        const string version = "2.0.0.2";
+        const string version = "2.1.0.0";
         var package = ReadPackage();
         using var plugin = new PEReader(new MemoryStream(package["RSyncStageCraft.dll"]));
         Assert.Equal(version, plugin.GetMetadataReader().GetAssemblyDefinition().Version.ToString());
@@ -79,7 +79,7 @@ public sealed class PluginPackageNoticeTests
         Assert.Equal("RSyncStageCraft", manifest.GetProperty("InternalName").GetString());
         Assert.Equal(version, manifest.GetProperty("AssemblyVersion").GetString());
         Assert.Equal("https://github.com/RSyncTeam/RSyncStageCraft", manifest.GetProperty("RepoUrl").GetString());
-        Assert.Equal("https://github.com/RSyncTeam/RSyncStageCraft/releases/download/v2.0.0.2/icon.png",
+        Assert.Equal("https://github.com/RSyncTeam/RSyncStageCraft/releases/download/v2.1.0.0/icon.png",
             manifest.GetProperty("IconUrl").GetString());
         Assert.Equal(15, manifest.GetProperty("DalamudApiLevel").GetInt32());
     }

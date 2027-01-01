@@ -376,6 +376,15 @@ public sealed class FurnitureEditor
             : Task.FromResult(new ServerCommandResult(ServerCommandStatus.Invalid));
     }
 
+    public Task<ServerCommandResult> SetHumanPoseAsync(
+        HumanActorState basis, string key, CancellationToken cancellationToken = default)
+    {
+        var request = new UpdateObjectRequest(Guid.NewGuid(), basis.ObjectId, basis.Revision, new HumanPosePatch(key));
+        return basis.IsValid && request.IsValid && basis.BodyPose != key
+            ? submit(request, cancellationToken)
+            : Task.FromResult(new ServerCommandResult(ServerCommandStatus.Invalid));
+    }
+
     /// <summary>
     /// Sets the stain (0 = Default), based on exactly the shown revision.
     /// Selecting the stain the item already has sends nothing.

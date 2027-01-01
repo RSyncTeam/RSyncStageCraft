@@ -34,7 +34,8 @@ internal sealed record HumanSharedServices(
     Func<ServerConnectionState>? State = null,
     HumanLookSelection? Looks = null,
     Func<long>? Session = null,
-    StorageOperations? Operations = null);
+    StorageOperations? Operations = null,
+    Func<HumanActorDesiredView>? CurrentView = null, Func<bool>? PoseReady = null);
 
 /// <summary>
 /// Runs one pipeline per admitted human in the current scene. <see cref="HumanCatalogueRun"/> composes this
@@ -74,6 +75,24 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
     private readonly IDalamudPluginInterface? pluginInterface;
     // The host's native, provider, framework and preparation calls (production: NativePorts, built in the constructor).
     private readonly IHumanSharedHostPorts ports;
+    private readonly IHumanPosePort? poses;
+    private readonly Func<long> poseClock = static () => Environment.TickCount64;
+    internal (string Name, uint Icon) PoseDetails(string key) =>
+        poses is HumanPosePort adapter && adapter.Details.TryGetValue(key, out var detail) ? detail : ("", 0);
+    internal bool HasPose(string key) => poses?.Resolve(key) is > 0;
+    internal string? PoseHeightNote(HumanActorState shown)
+    {
+        lock (gate)
+            return pipelines.TryGetValue(shown.ObjectId, out var pipe) && pipe.State == shown &&
+                pipe.Leaving == null && pipe.Baseline.Phase == HumanActorPhase.Visible
+                ? pipe.Baseline.PoseHeightNote : null;
+    }
+
+    internal string? PoseNotice(RscObjectId id)
+    {
+        if (!HasPose(HumanBodyPose.Idle)) return "Animation playback is unavailable on this game build.";
+        lock (gate) return pipelines.TryGetValue(id, out var pipe) ? pipe.Baseline.PoseNotice : null;
+    }
     private readonly Func<string?> sceneExit;
     // Coexistence: the creature host's current places (owned plus unresolved); read only before a new shared human is admitted.
     private readonly Func<int>? creaturePlaces;
@@ -276,6 +295,7 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
         ArgumentException.ThrowIfNullOrWhiteSpace(holdRoot);
         // The native backend, the three adapters and the world data: built here only, shared by every pipeline.
         var backend = new HumanActorNativeBackend();
+        poses = new HumanPosePort(data);
         var penumbraIpc = new HumanActorPenumbraIpc(pluginInterface);
         var glamourerIpc = new HumanActorGlamourerIpc(pluginInterface, () => Interlocked.Read(ref generation));
         var customizePlusIpc = new HumanActorCustomizePlusIpc(pluginInterface, () => Interlocked.Read(ref generation));
@@ -300,8 +320,11 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
         HumanSharedServices services,
         Action<string> log,
         Func<string?>? loadRefusal = null,
-        Func<int>? creaturePlaces = null)
+        Func<int>? creaturePlaces = null,
+        IHumanPosePort? posePort = null, Func<long>? testClock = null)
     {
+        poses = posePort;
+        if (testClock != null) poseClock = testClock;
         this.ports = ports ?? throw new ArgumentNullException(nameof(ports));
         this.creaturePlaces = creaturePlaces;
         this.sceneExit = sceneExit ?? throw new ArgumentNullException(nameof(sceneExit));
@@ -343,6 +366,8 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
         // The scene rule here is the host's own (GPose, cutscene, loading screen, other RSC actors); a server session is required, not refused.
         var baseline = new HumanActorBaseline(ports.Backend, sceneExit, log, penumbra, glamourer, customizePlus, ports.World, prefix)
         {
+            PoseClock = poseClock,
+            RestoreSharedPlacement = true,
             StepGate = new PipelineGate(scheduler, pipeline),
             RecheckIdentityAroundAssignment = true,
             InitialsInUse = () => InitialsBesides(pipeline),
@@ -505,6 +530,27 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
     /// token. Then, while no scene exit holds, new humans are admitted in
     /// object-id order while the ledger has a free place.
     /// </summary>
+    internal async Task<ServerCommandResult> SendPoseAsync(HumanActorState basis, string key)
+    {
+        if (shutDown || services.Self() != basis.OwnerId || services.State?.Invoke() != ServerConnectionState.SyncReady ||
+            services.CurrentView?.Invoke().Humans.Contains(basis) != true || services.Here() is not { } here ||
+            here != basis.Location || LocationScenes.SceneFor(here) != basis.SceneId || (key != HumanBodyPose.Idle && !HasPose(key)))
+            return new ServerCommandResult(ServerCommandStatus.Invalid);
+        return await CountedAsync(() => services.Editor.SetHumanPoseAsync(basis, key, stopping.Token)).ConfigureAwait(false);
+    }
+
+    private void ApplyBody(Pipeline pipeline, HumanActorState target, HumanActorDesiredView view)
+    {
+        bool Current() => !shutDown && pipeline.Leaving == null && SafeSceneExit() == null &&
+            services.PoseReady?.Invoke() == true && view.Session != null &&
+            services.CurrentView?.Invoke() is { } live && live.Session == view.Session &&
+            (ReferenceEquals(live, view) || live.Humans.Contains(target)) &&
+            pipeline.Receiver == view.Session && services.State?.Invoke() == ServerConnectionState.SyncReady &&
+            services.Here() is { } here && here == target.Location && LocationScenes.SceneFor(here) == target.SceneId;
+        if (Current() && HasPose(HumanBodyPose.Idle))
+            pipeline.Baseline.FollowPose(poses!, target.BodyPose, PlacementOf(target), Current);
+    }
+
     public void Tick(HumanActorDesiredView desired)
     {
         ArgumentNullException.ThrowIfNull(desired);
@@ -663,6 +709,9 @@ internal sealed class HumanSharedActorRun : IHumanActorHostPort
             if (pipeline.Started && target!.Revision.Value > pipeline.State.Revision.Value)
                 Follow(pipeline, target);
             pipeline.Baseline.OnFrameworkUpdate();
+            if (poses != null && pipeline.Started && pipeline.State == target && target != null &&
+                pipeline.InitialDisplay == Display.Of(target!) && pipeline.Baseline.NeedsPose(target!.BodyPose))
+                ApplyBody(pipeline, target, desired);
             pipeline.Session.Settle();
         }
 

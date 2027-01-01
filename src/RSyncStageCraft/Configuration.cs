@@ -32,6 +32,10 @@ public sealed class Configuration : IPluginConfiguration
     public bool ConfirmPropDeletion { get; set; } = true;
     public bool ShareBc7 { get; set; }
     public string? LastMainTab { get; set; }
+    public HashSet<string> FavoriteBodyPoses { get; set; } = [];
+    public string BodyCategory { get; set; } = "All";
+    public PanelPosition? BodyWindowOrigin { get; set; }
+    public PanelPosition? BodyWindowSize { get; set; }
     public HashSet<uint> FavoriteCreatures { get; set; } = [];
     public int ExpandedSettings { get; set; } = 1;
     // Optional virtual folders. Never store physical paths or asset data.

@@ -19,7 +19,7 @@ namespace RSyncStageCraft.Adapters;
 /// catch an access violation from a stale address: only the host's checks
 /// 1–5 before each call guard against that. Game thread only.
 /// </summary>
-internal sealed unsafe class HumanActorNativeBackend : IHumanActorBackend
+internal sealed unsafe class HumanActorNativeBackend : IHumanActorBackend, IHumanAllocationProof, IHumanPoseOrigin
 {
     // An unreadable object: no index, and reported targetable, so every check fails closed.
     private static readonly HumanPuppetFacts None = new(-1, 0, 0, -1, null, false, 0, 0, 0, false, null, true);
@@ -60,6 +60,9 @@ internal sealed unsafe class HumanActorNativeBackend : IHumanActorBackend
             entries[index] = (nint)manager->BattleCharas[index].BattleChara;
         return entries;
     }
+
+    public bool IsUndrawn(nint address) =>
+        address != 0 && ((GameObjectStruct*)address)->DrawObject == null;
 
     public int CreateCharacter()
     {
@@ -215,6 +218,12 @@ internal sealed unsafe class HumanActorNativeBackend : IHumanActorBackend
         {
             return null;
         }
+    }
+
+    public HumanActorPlacement? ReadOrigin(nint actor)
+    {
+        var obj = (GameObjectStruct*)actor;
+        return obj == null ? null : new HumanActorPlacement(obj->DefaultPosition, obj->DefaultRotation);
     }
 
     public void Place(nint actor, HumanActorPlacement placement)

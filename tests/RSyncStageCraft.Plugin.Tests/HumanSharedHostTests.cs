@@ -65,6 +65,276 @@ public sealed class HumanSharedHostTests : IDisposable
     private readonly HostPorts ports;
     private readonly HumanRetentionCoordinator retention;
     private readonly HumanSharedActorRun host;
+
+    private sealed class BodyPort : IHumanPosePort
+    {
+        public List<PoseStep> Steps { get; } = [];
+        public Action? OnRead;
+        public List<nint> Writes { get; } = [];
+        public void Recreated()
+        {
+            clip = 3;
+            over = 0;
+            locked = false;
+        }
+        private ushort clip = 3, over;
+        private bool locked;
+        public ushort Resolve(string key) => (ushort)(key == "chair" ? 643 : 3);
+        public BodyFrame Read(nint owned, ushort expected)
+        {
+            OnRead?.Invoke();
+            return new(0x7000, !locked, locked, 0, over, clip == expected, clip);
+        }
+        public void Apply(nint owned, PoseStep step, ushort id)
+        {
+            Steps.Add(step);
+            Writes.Add(owned);
+            if (step == PoseStep.Lock) locked = true;
+            if (step == PoseStep.Override) over = id;
+            if (step == PoseStep.Play) clip = id;
+        }
+    }
+
+    [Theory]
+    [InlineData("normal")]
+    [InlineData("height")]
+    [InlineData("displaced")]
+    [InlineData("settled")]
+    [InlineData("settled late")]
+    [InlineData("move")]
+    [InlineData("turn")]
+    public void SharedChairUsesTheCurrentVerifiedTransform(string test)
+    {
+        var human = Human(1, 1) with { Location = Place };
+        var view = new HumanActorDesiredView(new ReceiverSessionKey(2,2,2), ++version, [human]);
+        var root = NewFixture();
+        var body = new BodyPort();
+        long clock = 0;
+        var services = new HumanSharedServices(null, new FurnitureEditor((_, _) => throw new InvalidOperationException()),
+            () => Me, () => Place, () => ServerConnectionState.SyncReady, CurrentView: () => view, PoseReady: () => true);
+        var active = new HumanSharedActorRun(ports, () => exit, () => new HumanCatalogueStore(root.Root),
+            () => HumanCatalogueFixture.Versions, retention, services, lines.Add, posePort: body, testClock: () => clock);
+        if (test is "height" or "displaced" or "settled")
+            ports.Scene.DuringDraw = obj =>
+            {
+                obj.Position = new(1, 0.047f, 0);
+                obj.DrawnPosition = test == "height" ? new(1, 0, 0) : obj.Position;
+            };
+        for (int i = 0; i < 1000 && active.HostStatus.Find(human.ObjectId)?.Kind != HumanHostStatusKind.Visible; i++)
+        {
+            active.Tick(view);
+            ports.SettleEnded();
+            foreach (var pending in ports.Pending.Where(p => !p.Done).ToArray()) ports.Complete(pending);
+        }
+        Assert.Equal(HumanHostStatusKind.Visible, active.HostStatus.Find(human.ObjectId)?.Kind);
+        var actor = ports.Scene.At(200);
+        if (test == "settled late") actor.Position = actor.DrawnPosition = new(1, 0.047f, 0);
+        clock = 1001;
+        active.Tick(view);
+        Assert.Empty(body.Steps);
+        if (test is "displaced" or "settled" or "settled late")
+        {
+            Assert.Contains("Checking", active.PoseNotice(human.ObjectId));
+            if (test == "displaced") actor.Position = actor.DrawnPosition = new(1, 0.08f, 0);
+            clock += 100;
+            active.Tick(view);
+            Assert.Empty(body.Steps);
+        }
+        var chair = human with { Revision = new(2), BodyPose = "chair" };
+        view = view with { Version = ++version, Humans = [chair] };
+        if (test is "move" or "turn")
+            body.OnRead = () =>
+            {
+                body.OnRead = null;
+                var newer = test == "move" ? chair with { Position = new(2,0,0) } : chair with { Yaw = 1 };
+                view = view with { Version = ++version, Humans = [newer with { Revision = new(3) }] };
+            };
+        active.Tick(view);
+        if (test == "displaced")
+        {
+            Assert.Empty(body.Steps);
+            Assert.Contains("model with actor", active.PoseNotice(human.ObjectId));
+        }
+        else
+        {
+            if (test is "move" or "turn") Assert.Empty(body.Steps);
+            active.Tick(view);
+            clock += 200;
+            active.Tick(view);
+            active.Tick(view);
+            Assert.Null(active.PoseNotice(human.ObjectId));
+            Assert.Equal(new[] { PoseStep.Lock, PoseStep.Override, PoseStep.Play }, body.Steps);
+        }
+        active.Shutdown(() => TimeSpan.FromSeconds(5));
+        Assert.Empty(Actors());
+    }
+    [Theory]
+    [InlineData("replacement")]
+    [InlineData("viewer")]
+    [InlineData("same bundle")]
+    [InlineData("GPose")]
+    [InlineData("reconnect")]
+    [InlineData("test 9C")]
+    [InlineData("reverted")]
+    [InlineData("superseded on read")]
+    [InlineData("suppressed on read")]
+    [InlineData("later move")]
+    [InlineData("cancelled pose")]
+    [InlineData("drift")]
+    [InlineData("lost origin")]
+    [InlineData("deleted")]
+    [InlineData("session ended")]
+    public void SeatedReplacementRevalidatesTheNewDrawBeforeRestoringOnce(string scenario)
+    {
+        var initial = Human(1, 1, owner: scenario == "viewer" ? Other : Me)
+            with { Location = Place, CustomName = "Merchant", Yaw = 0.3f };
+        var view = new HumanActorDesiredView(new ReceiverSessionKey(2,2,2), ++version, [initial]);
+        var root = NewFixture();
+        var body = new BodyPort();
+        long clock = 0;
+        var services = new HumanSharedServices(null, new FurnitureEditor((_, _) => throw new InvalidOperationException()),
+            () => Me, () => Place, () => ServerConnectionState.SyncReady, CurrentView: () => view, PoseReady: () => true);
+        var active = new HumanSharedActorRun(ports, () => exit, () => new HumanCatalogueStore(root.Root),
+            () => HumanCatalogueFixture.Versions, retention, services, lines.Add, posePort: body, testClock: () => clock);
+        void Step(int ms = 0)
+        {
+            clock += ms;
+            active.Tick(view);
+            ports.SettleEnded();
+            foreach (var pending in ports.Pending.Where(p => !p.Done).ToArray()) ports.Complete(pending);
+        }
+        void Publish(HumanActorState state) => view = view with { Version = ++version, Humans = [state] };
+        void Visible(int instances)
+        {
+            for (int i = 0; i < 1000; i++)
+            {
+                Step();
+                if (ports.Planned.Count == instances && active.HostStatus.Find(initial.ObjectId)?.Kind == HumanHostStatusKind.Visible)
+                    return;
+            }
+            Assert.Fail("human did not become visible");
+        }
+        Visible(1);
+        var original = ports.Scene.At(Assert.Single(Actors()));
+        Step(1001);
+        var seated = initial with { BodyPose = "chair", Revision = new(2) };
+        Publish(seated);
+        Step();
+        Step();
+        Assert.Equal(3, body.Steps.Count);
+        Assert.All(body.Writes, a => Assert.Equal(original.Address, a));
+
+        // Deliberate manual height and turn. Replacement must retain both.
+        bool recorded = scenario is "test 9C" or "GPose" or "reconnect";
+        float y = recorded ? 5.852f : 0.595f, floor = recorded ? 5.612f : 0;
+        var moved = seated with { Position = new(1, y, 0), Yaw = 0.8f, Revision = new(3) };
+        Publish(moved);
+        Step();
+        Step(150);
+        var receipt = new HumanActorPlacement(new(1, y, 0), 0.8f);
+        Assert.Equal(receipt, original.Origin);
+        Assert.Equal(receipt.Position, original.Position);
+        var next = moved with { Revision = new(4), AppearanceRevision = 4,
+            AppearanceBundleId = scenario == "same bundle" ? moved.AppearanceBundleId : Human(1, 2).AppearanceBundleId };
+        ports.Scene.DuringDraw = obj =>
+        {
+            body.Recreated();
+            obj.Position = obj.DrawnPosition = new(1, floor, 0);
+        };
+        if (scenario is "GPose" or "reconnect")
+        {
+            if (scenario == "GPose") exit = "GPose is active";
+            else view = HumanActorDesiredView.Empty;
+            for (int i = 0; i < 1000 && active.Occupied != 0; i++) Step();
+            Assert.Empty(Actors());
+            Assert.Equal(0, active.Occupied);
+            exit = null;
+            next = moved;
+            if (scenario == "reconnect") view = new HumanActorDesiredView(new ReceiverSessionKey(3,3,3), ++version, [next]);
+        }
+        Publish(next);
+        Visible(2);
+        var fresh = ports.Scene.At(Assert.Single(Actors()));
+        Assert.NotEqual(original.Address, fresh.Address);
+        Assert.Equal(receipt, fresh.Origin);
+        Assert.Equal(receipt.Rotation, fresh.Rotation);
+        Assert.Equal(floor, fresh.Position.Y);
+        int Written() => ports.Scene.Calls.Count(x => x.StartsWith("place drawn ", StringComparison.Ordinal));
+        int start = Written();
+        Step(1000);
+        Assert.Contains("Checking", active.PoseNotice(initial.ObjectId));
+        Assert.Null(active.PoseHeightNote(next));
+        Assert.Equal(3, body.Steps.Count);
+        switch (scenario)
+        {
+            case "superseded on read":
+                body.OnRead = () => { body.OnRead = null; Publish(next with { Revision = new(5), Position = new(1, 0.9f, 0) }); };
+                break;
+            case "suppressed on read":
+                body.OnRead = () => { body.OnRead = null; exit = "GPose is active"; };
+                break;
+            case "lost origin": ports.Scene.MissingOrigin = true; break;
+            case "drift": fresh.Position = fresh.DrawnPosition = new(1, 0.02f, 0); break;
+            case "deleted": view = view with { Version = ++version, Humans = [] }; break;
+            case "session ended": view = HumanActorDesiredView.Empty; break;
+            case "cancelled pose": Publish(next with { Revision = new(5), BodyPose = "idle" }); break;
+            case "later move": Publish(next with { Revision = new(5), Position = new(1, 0.9f, 0) }); break;
+        }
+        Step(100);
+        bool move = scenario is "later move" or "superseded on read";
+        bool restored = scenario is "replacement" or "same bundle" or "viewer" or "GPose" or "reconnect"
+            or "test 9C" or "cancelled pose" or "reverted";
+        Assert.Equal(3, body.Steps.Count);
+        if (scenario == "superseded on read")
+        {
+            Assert.Equal(start, Written());
+            Step();
+        }
+        if (move || restored)
+        {
+            Assert.Equal(start + 1, Written());
+            Assert.Equal(move ? 0.9f : y, fresh.Position.Y);
+            Assert.Equal(fresh.Position, fresh.DrawnPosition);
+            Step(149);
+            Assert.Equal(3, body.Steps.Count);
+            if (scenario == "reverted") fresh.Position = fresh.DrawnPosition = new(1, floor, 0);
+            Step(1);
+        }
+        else Assert.Equal(start, Written());
+        Step();
+        if (move || restored && scenario is not ("cancelled pose" or "reverted"))
+        {
+            Assert.Equal(new[] { PoseStep.Lock, PoseStep.Override, PoseStep.Play }, body.Steps.Skip(3));
+            Assert.All(body.Writes.Skip(3), a => Assert.Equal(fresh.Address, a));
+            Assert.Null(active.PoseNotice(initial.ObjectId));
+            if (move) Assert.Null(active.PoseHeightNote(Assert.Single(view.Humans)));
+            else
+            {
+                Assert.Null(active.PoseHeightNote(next));
+                Assert.Null(active.PoseHeightNote(moved));
+                Assert.Equal(receipt, fresh.Origin);
+                Assert.Equal(receipt.Position, fresh.Position);
+                Assert.Equal(receipt.Rotation, fresh.DrawnRotation);
+                Assert.Equal(fresh.Position, fresh.DrawnPosition);
+                Assert.Equal(next, Assert.Single(view.Humans));
+            }
+        }
+        else
+        {
+            Assert.Equal(3, body.Steps.Count);
+            if (scenario is "lost origin" or "drift") Assert.Contains("position changed", active.PoseNotice(initial.ObjectId));
+            if (scenario == "reverted") Assert.Contains("restored placement changed", active.PoseNotice(initial.ObjectId));
+            if (scenario == "cancelled pose") Assert.Null(active.PoseNotice(initial.ObjectId));
+        }
+        int before = body.Steps.Count;
+        for (int i = 0; i < 30; i++) Step(200);
+        Assert.Equal(before, body.Steps.Count);
+        Assert.Equal(start + (move || restored ? 1 : 0), Written());
+        active.Shutdown(() => TimeSpan.FromSeconds(5));
+        Assert.Empty(Actors());
+        Assert.Null(active.PoseHeightNote(next));
+    }
+
     private string? exit;
     private long version;
 

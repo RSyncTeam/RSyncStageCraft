@@ -250,6 +250,27 @@ public sealed class HumanActorBaselineTests
         Assert.Equal(new[] { "create" }, scene.Calls);
     }
 
+    private sealed class MovingSlot : FakeHumanActorScene, IHumanAllocationProof
+    {
+        public int ReadsAfterProof;
+        private bool proven;
+        public bool IsUndrawn(nint address) => proven = true;
+        public override nint ObjectTableEntry(int index) =>
+            proven && ++ReadsAfterProof >= 2 ? 0 : base.ObjectTableEntry(index);
+    }
+
+    [Fact]
+    public void SwappedSlotAfterAllocationProofNeverReceivesWritesOrDeletion()
+    {
+        var scene = new MovingSlot();
+        var baseline = new HumanActorBaseline(scene, () => null, lines.Add);
+        Assert.False(baseline.Spawn());
+        Assert.Equal(2,scene.ReadsAfterProof);
+        Assert.Equal(1,baseline.Residue);
+        Assert.NotNull(baseline.Stop);
+        Assert.DoesNotContain(scene.Calls,c=>c.StartsWith("delete") || c.StartsWith("alpha"));
+    }
+
     [Fact]
     public void AnObjectOutsideTheRangeIsDeletedUnwritten()
     {
@@ -296,7 +317,7 @@ public sealed class HumanActorBaselineTests
 }
 
 /// <summary>A synthetic scene for HV-1: the object table, the COM array and the copy, logged in order.</summary>
-internal sealed class FakeHumanActorScene : IHumanActorBackend
+internal class FakeHumanActorScene : IHumanActorBackend, IHumanPoseOrigin
 {
     public const string PlayerName = "Test Player";
     public static readonly Vector3 PlayerPosition = new(10f, 0f, -4f);
@@ -347,6 +368,7 @@ internal sealed class FakeHumanActorScene : IHumanActorBackend
     public bool DrawAppears { get; set; } = true;
     /// <summary>The draw object's own placement write is recorded and not applied (what T-I1 observed).</summary>
     public bool DrawnWriteIgnored { get; set; }
+    public Action<Obj>? AfterPlacement { get; set; }
     /// <summary>A human draw object is reported, but its placement cannot be read.</summary>
     public bool DrawnReadFails { get; set; }
     /// <summary>What the drawn placement reads back as, instead of what it is (for example NaN).</summary>
@@ -408,7 +430,7 @@ internal sealed class FakeHumanActorScene : IHumanActorBackend
 
     public int ComIndexOf(nint address) => address == 0 ? -1 : Array.IndexOf(com, address);
 
-    public nint ObjectTableEntry(int globalIndex) => table.TryGetValue(globalIndex, out var obj) ? obj.Address : 0;
+    public virtual nint ObjectTableEntry(int globalIndex) => table.TryGetValue(globalIndex, out var obj) ? obj.Address : 0;
 
     public HumanPuppetScanEntry? ScanEntry(int globalIndex) =>
         table.TryGetValue(globalIndex, out var obj) && !string.IsNullOrEmpty(obj.Name) ? new(globalIndex, obj.Name, 0) : null;
@@ -476,12 +498,18 @@ internal sealed class FakeHumanActorScene : IHumanActorBackend
         : obj != Player && PlacementReadsAs is { } reads ? reads
         : new HumanActorPlacement(obj.Position, obj.Rotation);
 
+    public bool MissingOrigin { get; set; }
+    public HumanActorPlacement? ReadOrigin(nint actor) =>
+        !MissingOrigin && byAddress.TryGetValue(actor, out var obj) ? obj.Origin : null;
+
     public void Place(nint actor, HumanActorPlacement placement)
     {
         var obj = byAddress[actor];
         Calls.Add($"place {obj.GlobalIndex}");
+        obj.Origin = placement;
         obj.Position = placement.Position;
         obj.Rotation = placement.Rotation;
+        AfterPlacement?.Invoke(obj);
     }
 
     /// <summary>The human draw object's placement, separate from the object's; null without one.</summary>
@@ -567,6 +595,7 @@ internal sealed class FakeHumanActorScene : IHumanActorBackend
         /// <summary>The home world: <see cref="CreatedWorld"/> for a created object, 0 for others unless a test sets one.</summary>
         public ushort World { get; set; }
         public byte[]? Customize { get; set; }
+        public HumanActorPlacement? Origin { get; set; }
         public Vector3 Position { get; set; }
         public float Rotation { get; set; }
         public bool Targetable { get; set; } = true;

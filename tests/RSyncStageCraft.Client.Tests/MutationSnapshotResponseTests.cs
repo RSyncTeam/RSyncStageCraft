@@ -45,7 +45,7 @@ public sealed class MutationSnapshotResponseTests
         Assert.False(new ObjectControlMessageCodec().TryEncode(envelope with { ProtocolVersion = 5 }, payload, out _, out _));
         Assert.False(new ObjectControlMessageCodec().TryEncode(envelope with { ProtocolVersion = 6 }, payload, out _, out _));
         Assert.False(new ObjectControlMessageCodec().TryEncode(envelope with { ProtocolVersion = 7 }, payload, out _, out _));
-        Assert.Equal(10, ProtocolConstants.CurrentVersion);
+        Assert.Equal(11, ProtocolConstants.CurrentVersion);
     }
 
     [Theory]
