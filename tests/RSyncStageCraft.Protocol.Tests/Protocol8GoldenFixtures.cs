@@ -35,8 +35,8 @@ public sealed class Protocol8GoldenFixtures
     public const string HashFile = "fixtures.sha256";
 
     /// <summary>The corpus size: 21 frames and one manifest valid, 29 single-change variants malformed. The private Core's check requires the same.</summary>
-    public const int ValidCount = 22;
-    public const int MalformedCount = 31;
+    public const int ValidCount = 23;
+    public const int MalformedCount = 33;
 
     private static readonly RscUserId PlayerA = new("player-a");
     private static readonly RscSceneId Scene = new(Fixed(1));
@@ -97,6 +97,8 @@ public sealed class Protocol8GoldenFixtures
             ("acknowledge-objects", ObjectProtocolMessageType.AcknowledgeObjects, Fixed(105), new ObjectStreamAcknowledgement(new ServerSequence(7))),
             ("rejected-capacity", ObjectProtocolMessageType.Rejected, request, new ObjectRequestRejected(request, ProtocolRejectReason.CapacityExceeded, null)),
             ("request-object-snapshot", ObjectProtocolMessageType.RequestObjectSnapshot, request, new ObjectSnapshotRequest(request)),
+            ("update-human-pose", ObjectProtocolMessageType.UpdateObject, request,
+                new UpdateObjectRequest(request, Human().ObjectId, new ObjectRevision(2), new HumanPosePatch("chair"))),
             ("request-object-events", ObjectProtocolMessageType.RequestObjectEvents, request, new ObjectEventBatchRequest(request, new ServerSequence(4), 8)),
             ("save-scene", ObjectProtocolMessageType.SaveScene, request, new SaveSceneRequest(request, Scene, new ServerSequence(7))),
             ("read-scene", ObjectProtocolMessageType.ReadScene, request, new ReadSceneRequest(request, Scene)),
@@ -166,12 +168,14 @@ public sealed class Protocol8GoldenFixtures
         Mutate("envelope-protocol-7", "object-created-human", root => Set(root, "protocolVersion", 7));
         Mutate("envelope-protocol-8", "object-created-human", root => Set(root, "protocolVersion", 8));
         Mutate("envelope-protocol-9", "object-created-human", root => Set(root, "protocolVersion", 9));
-        Mutate("envelope-protocol-11", "object-created-human", root => Set(root, "protocolVersion", 11));
+        Mutate("envelope-protocol-10", "object-created-human", root => Set(root, "protocolVersion", 10));
+        Mutate("envelope-protocol-12", "object-created-human", root => Set(root, "protocolVersion", 12));
         Mutate("scene-format-1-with-human", "scene-read-completed-format-3-human", root => Set(root, "formatVersion", 1));
         // On the wire a document is always the current format; the server's file reader holds older files as format 3.
         Mutate("scene-format-2", "scene-read-completed-format-3-human", root => Set(root, "formatVersion", 2));
-        // Keep fixture filenames stable across the format change. Future version is now 5.
-        Mutate("scene-format-4", "scene-read-completed-format-3-human", root => Set(root, "formatVersion", 5));
+        // Keep fixture filenames stable across the format change. Check both the old and future versions.
+        Mutate("scene-format-4", "scene-read-completed-format-3-human", root => Set(root, "formatVersion", 4));
+        Mutate("scene-format-6", "scene-read-completed-format-3-human", root => Set(root, "formatVersion", 6));
         Mutate("human-weapon-visibility-missing", "object-created-human", root => Remove(root, "weaponVisibility"));
         Mutate("human-weapon-visibility-integer", "object-created-human", root => Set(root, "weaponVisibility", 2));
         Mutate("human-weapon-visibility-unknown", "object-created-human", root => Set(root, "weaponVisibility", "sheathed"));
@@ -215,7 +219,7 @@ public sealed class Protocol8GoldenFixtures
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "RSyncStageCraft-Client.slnx")))
             directory = directory.Parent;
         var root = directory?.FullName ?? throw new InvalidOperationException("Repository root not found.");
-        return Path.Combine(root, "tests", "RSyncStageCraft.Protocol.Tests", "Fixtures", "protocol-10");
+        return Path.Combine(root, "tests", "RSyncStageCraft.Protocol.Tests", "Fixtures", "protocol-11");
     }
 
     private static JsonObject? Holder(JsonNode node, string member)

@@ -16,7 +16,7 @@ namespace RSyncStageCraft.Ui;
 /// <para>Only the owner can change a spawned human. Send one weapon visibility update against the displayed
 /// revision. Each client redraws the actor at the same position and facing.</para>
 /// </summary>
-internal sealed class HumanActorsSection
+internal sealed partial class HumanActorsSection
 {
     private static float Row => UiText.Scaled(22f);
     private static readonly Vector4 Waiting = new(0.95f, 0.8f, 0.35f, 1f);
@@ -53,11 +53,12 @@ internal sealed class HumanActorsSection
         missingReview=0;
     }
 
-    internal HumanActorsSection(PluginConnection connection, Func<PlayerPose?> pose, SelectionCoordinator selection)
+    internal HumanActorsSection(PluginConnection connection, Func<PlayerPose?> pose, SelectionCoordinator selection, FurnitureIcons icons)
     {
         this.connection = connection;
         this.pose = pose;
         this.selection = selection;
+        this.poseIcons = icons;
     }
 
     /// <summary>The desired humans in the player's current scene (the host's scene rule).</summary>
@@ -405,6 +406,9 @@ internal sealed class HumanActorsSection
         if (!HumanActorsHere.IsEditableBy(selected, self))
         {
             ImGui.TextDisabled($"Owned by {HumanActorsHere.OwnerLabel(selected)}: read-only (only its owner can change it).");
+            ImGui.TextDisabled($"Animation · {BodyName(selected.BodyPose)}");
+            if (run.PoseNotice(selected.ObjectId) is { } notice) ImGui.TextWrapped(notice);
+            else if (run.PoseHeightNote(selected) is { } height) ImGui.TextDisabled(height);
             ImGui.TextDisabled(HumanWeaponDisplay.Describe(selected.WeaponVisibility, run.SavedWeaponOf(selected.AppearanceBundleId)));
             return true;
         }
@@ -486,6 +490,7 @@ internal sealed class HumanActorsSection
         HumanLookControls.Info("This changes visibility only. The model depends on the local job when the actor is created. " +
             HumanWeaponDisplay.RedrawNotice);
         DrawWeapon(run, human, locked || !gizmo.View.CanEdit);
+        DrawBody(run, human, locked || !gizmo.View.CanEdit, lockedWhy);
         if (connection.HumanAppearanceDebug is { } library && ImGui.TreeNode("Change appearance"))
         {
             DrawSource(library,place,human,locked || !gizmo.View.CanEdit);

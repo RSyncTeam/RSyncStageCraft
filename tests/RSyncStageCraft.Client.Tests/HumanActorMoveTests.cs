@@ -194,6 +194,16 @@ public sealed class HumanActorMoveTests
         Assert.True(HumanActorBaseline.YawDifference(HumanActorBaseline.DrawnYaw(rotation), yaw) < 1e-4f);
     }
 
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(0.5f)]
+    [InlineData(float.NaN)]
+    [InlineData(float.PositiveInfinity)]
+    public void InvalidDrawRotationCannotProveZeroFacing(float w)
+    {
+        Assert.True(float.IsNaN(HumanActorBaseline.DrawnYaw(new(0, 0, 0, w))));
+    }
+
     [Fact]
     public void OppositeEndsOfTheYawRangeAreTheSameFacing()
     {

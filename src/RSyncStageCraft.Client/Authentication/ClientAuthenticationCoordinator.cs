@@ -33,7 +33,7 @@ public enum ClientAuthenticationStatus
     InactiveConnection, Activated, Busy, InvalidCredential, DependenciesUnavailable,
     Cancelled, TimedOut, MessageTooLarge, SegmentLimitExceeded,
     UnexpectedMessageType, RemoteClosed, InvalidAuthorization, TransportFailure,
-    ActivationRejected, BindingRejected, CleanupRequired,
+    ActivationRejected, BindingRejected, CleanupRequired, CatalogMismatch,
 }
 
 public readonly record struct ClientAuthenticationResult(
@@ -1282,9 +1282,9 @@ public sealed class ClientAuthenticationCoordinator
                 }
                 length += received.Count;
                 if (!received.EndOfMessage) continue;
-                if (!AuthenticationMessageCodec.TryReadAuthorization(response.AsSpan(0, length), out var authorization))
+                if (!AuthenticationMessageCodec.TryReadAuthorization(response.AsSpan(0, length), out var authorization, out var catalogMismatch))
                 {
-                    result = new(ClientAuthenticationStatus.InvalidAuthorization);
+                    result = new(catalogMismatch ? ClientAuthenticationStatus.CatalogMismatch : ClientAuthenticationStatus.InvalidAuthorization);
                     break;
                 }
                 if (!IsCurrent(selected, operation))

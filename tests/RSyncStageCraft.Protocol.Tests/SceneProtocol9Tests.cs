@@ -7,14 +7,14 @@ namespace RSyncStageCraft.Tests;
 public sealed class SceneProtocol9Tests
 {
     [Fact]
-    public void OnlyVersionTenAcceptsSceneRequests()
+    public void OnlyVersionElevenAcceptsSceneRequests()
     {
-        Assert.Equal(10, ProtocolConstants.CurrentVersion);
+        Assert.Equal(11, ProtocolConstants.CurrentVersion);
         var codec = new ObjectControlMessageCodec();
         Assert.Throws<ArgumentOutOfRangeException>(() => new ObjectControlMessageCodec(protocolVersion: 8));
         Assert.Throws<ArgumentOutOfRangeException>(() => new ObjectControlMessageCodec(protocolVersion: 9));
-        Assert.Throws<ArgumentOutOfRangeException>(() => new ObjectControlMessageCodec(protocolVersion: 11));
-        Assert.Equal(4, Core.Scenes.SceneFormat.CurrentVersion);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ObjectControlMessageCodec(protocolVersion: 10));
+        Assert.Equal(5, Core.Scenes.SceneFormat.CurrentVersion);
     }
 
     private static Guid G(int n) => Guid.Parse($"00000000-0000-4000-8000-{n:D12}");
@@ -33,7 +33,7 @@ public sealed class SceneProtocol9Tests
     internal static IEnumerable<ObjectControlMessage> Frames()
     {
         static ObjectControlMessage Frame(int n, ObjectProtocolMessageType type, object payload) =>
-            new(new(10, type, G(n), 1, 1, 1), payload);
+            new(new(11, type, G(n), 1, 1, 1), payload);
         var clear = new SceneOperationIdentity(G(1), G(20), 1);
         var restore = new SceneOperationIdentity(G(1), G(21), 2);
         var import = new SceneOperationIdentity(G(1), G(22), 3);

@@ -597,7 +597,14 @@ public sealed class ServerConnectionService : IAsyncDisposable
         {
             case ClientAuthenticationStatus.RemoteClosed when socket.CloseStatus == WebSocketCloseStatus.ProtocolError &&
                 socket.CloseStatusDescription == "Update RSyncStageCraft to Protocol 10.":
-                return Outcome.Refused("Update RSyncStageCraft to Protocol 10.");
+                return Outcome.Refused("This server still uses Protocol 10. Ask the host to update to Protocol 11.");
+            case ClientAuthenticationStatus.RemoteClosed when socket.CloseStatus == WebSocketCloseStatus.ProtocolError &&
+                socket.CloseStatusDescription == "Update RSyncStageCraft to Protocol 11.":
+                return Outcome.Refused("Update RSyncStageCraft to Protocol 11.");
+            case ClientAuthenticationStatus.CatalogMismatch:
+            case ClientAuthenticationStatus.RemoteClosed when socket.CloseStatus == WebSocketCloseStatus.ProtocolError &&
+                socket.CloseStatusDescription == "RSC pose catalogue mismatch.":
+                return Outcome.Refused("Animation catalogue mismatch. Use matching RSC client and server versions.");
             case ClientAuthenticationStatus.InvalidCredential:
                 return Outcome.Refused(ConnectionText.KeyNotValid);
             case ClientAuthenticationStatus.DependenciesUnavailable:

@@ -329,7 +329,7 @@ public interface IHumanActorShowCheck
 /// prevent it. A change made without a new draw object (in place, or one
 /// allocated again at the same address) is not seen.</para>
 /// </summary>
-public sealed class HumanActorBaseline
+public sealed partial class HumanActorBaseline
 {
     /// <summary>Updates to wait for the game to report the actor ready to draw (about 5 s at 60 fps).</summary>
     public const int ReadyLimit = 300;
@@ -572,8 +572,24 @@ public sealed class HumanActorBaseline
         }
         var created = backend.ReadFacts(address);
         var candidate = new Actor(address, comIndex, created.GlobalIndex, created.GameObjectId, created.EntityId, name);
+        if (backend is IHumanAllocationProof proof &&
+            (!HumanPuppetSlotRange.Contains(created.GlobalIndex) ||
+             backend.LocalPlayer != player || Safe(sceneExit) != null ||
+             created.RawKind is not (ActorObjectKinds.None or ActorObjectKinds.BattleNpc or ActorObjectKinds.EventNpc) ||
+             !string.IsNullOrEmpty(created.Name) || (created.Name != null && !created.NameTerminated) ||
+             created.HasHumanModel || created.OwnerId is not (0 or HumanPuppetFacts.NoOwner) ||
+             OwnershipMismatch(candidate) != null || !proof.IsUndrawn(address) || OwnershipMismatch(candidate) != null))
+        {
+            Residue++;
+            return Halt("creation", "fresh client actor ownership could not be established", null);
+        }
         if (!HumanPuppetSlotRange.Contains(created.GlobalIndex) || backend.ObjectTableEntry(created.GlobalIndex) != address)
         {
+            if (backend is IHumanAllocationProof)
+            {
+                Residue++;
+                return Halt("creation", "the client actor slot changed after verification", null);
+            }
             // Proved new in its COM slot, so deleted there, unwritten.
             backend.DeleteComObject(comIndex);
             return Halt("creation", $"the created object is outside global indices {HumanPuppetSlotRange.MinimumGlobalIndex}–" +
@@ -688,6 +704,7 @@ public sealed class HumanActorBaseline
         // The read-back must be positively within the tolerance, as Move's is; a non-finite value never is.
         if (!ReadsBackAt(backend.ReadPlacement(address), placement, wrapYaw: false))
             return Halt("placement", "the placement did not read back", candidate);
+        candidate.VerifiedPlacement = placement;
         if (Write(candidate, "untargetable", owned => backend.MakeUntargetable(owned)) is { } lostAtTargetable)
             return Lost(lostAtTargetable);
         if (backend.ReadFacts(address).Targetable)
@@ -720,21 +737,68 @@ public sealed class HumanActorBaseline
         if (!float.IsFinite(placement.Position.X) || !float.IsFinite(placement.Position.Y) || !float.IsFinite(placement.Position.Z) ||
             !float.IsFinite(placement.Rotation))
             return Decline("the placement is not finite");
-        var drawn = false;
-        if (Write(current, "move", owned =>
-            {
-                backend.Place(owned, placement);
-                drawn = backend.ReadFacts(owned).HasHumanModel;
-                if (drawn)
-                    backend.PlaceDrawn(owned, placement);
-            }) is { } lost)
+        // Only a new verified move may replace a previously witnessed pose target.
+        current.VerifiedPlacement = null;
+        current.RevealHeight = null;
+        current.LocalPose = null;
+        current.LocalHeightNote = null;
+        current.RestoredPlacement = false;
+        if (Move(current, placement, out var drawn) is { } lost)
             return Lost(lost);
         // Each read-back must be positively within the tolerance; a non-finite value never is.
         if (!ReadsBackAt(backend.ReadPlacement(current.Address), placement, wrapYaw: false))
             return Halt("move", "the placement did not read back", current);
         if (drawn && !ReadsBackAt(backend.ReadDrawnPlacement(current.Address), placement, wrapYaw: true))
             return Halt("move", "the drawn model did not move with the placement", current);
+        current.VerifiedPlacement = placement;
+        // Only a successful, read-back shared move starts a new local observation.
+        if (current.Plan?.Placement != null && current.Phase == HumanActorPhase.Visible &&
+            current.PoseGeneration == current.Reconfirmations)
+            playback?.SettleMove();
         return true;
+    }
+
+    // One native movement writer for normal shared moves and the one-time
+    // correction. Restoration has stronger preconditions: a specific visible
+    // draw must survive the object write, with a still-current shared receipt.
+    private string? Move(Actor live, HumanActorPlacement target, out bool drawn,
+        Func<bool>? restoreCurrent = null, HumanActorPlacement priorModel = default)
+    {
+        bool hasDraw = false;
+        string? refusal = null;
+        var lost = Write(live, "move", owned =>
+        {
+            if (restoreCurrent != null && (!restoreCurrent() || PoseIdentity(live) != null ||
+                live.VerifiedPlacement != target))
+            {
+                refusal = "actor changed before restoration";
+                return;
+            }
+            backend.Place(owned, target);
+            if (restoreCurrent != null)
+            {
+                if (!restoreCurrent() || PoseIdentity(live) != null || live.VerifiedPlacement != target ||
+                    backend is not IHumanPoseOrigin origin || origin.ReadOrigin(owned) != target ||
+                    !ReadsBackAt(backend.ReadPlacement(owned), target, false))
+                {
+                    refusal = "actor placement restoration failed";
+                    return;
+                }
+                var model = backend.ReadDrawnPlacement(owned);
+                if (AtTarget(model, target)) return;
+                if (model is not { } visible || !VerticalOnly(visible, target) ||
+                    !ReadsBackAt(visible, priorModel, true) || !restoreCurrent() || PoseIdentity(live) != null)
+                {
+                    refusal = "model changed during restoration";
+                    return;
+                }
+                hasDraw = true;
+            }
+            else hasDraw = backend.ReadFacts(owned).HasHumanModel;
+            if (hasDraw) backend.PlaceDrawn(owned, target);
+        });
+        drawn = hasDraw;
+        return lost ?? refusal;
     }
 
     /// <summary>
@@ -763,8 +827,10 @@ public sealed class HumanActorBaseline
 
     /// <summary>The yaw (radians, in (−π, π]) of a draw object's rotation about the vertical axis.</summary>
     public static float DrawnYaw(Quaternion rotation) =>
+        // An uninitialized quaternion would otherwise look exactly like yaw zero.
+        rotation.LengthSquared() is >= 0.999f and <= 1.001f ?
         MathF.Atan2(2f * (rotation.W * rotation.Y + rotation.X * rotation.Z),
-            1f - 2f * (rotation.X * rotation.X + rotation.Y * rotation.Y));
+            1f - 2f * (rotation.X * rotation.X + rotation.Y * rotation.Y)) : float.NaN;
 
     /// <summary>The smallest angle between two yaws, so −π and π are the same facing.</summary>
     public static float YawDifference(float a, float b) => MathF.Abs(MathF.IEEERemainder(a - b, MathF.Tau));
@@ -1921,6 +1987,12 @@ public sealed class HumanActorBaseline
         public int ShownUpdate { get; set; }
         public int RedrawnUpdate { get; set; }
         public int Reconfirmations { get; set; }
+        public int PoseGeneration { get; set; } = -1;
+        public HumanActorPlacement? VerifiedPlacement { get; set; }
+        public HumanActorPlacement? RevealHeight { get; set; }
+        public LocalPoseAnchor? LocalPose { get; set; }
+        public string? LocalHeightNote { get; set; }
+        public bool RestoredPlacement { get; set; }
         public bool Reread { get; set; }
 
         /// <summary>The 26 bytes written (or already carried) before the first draw.</summary>

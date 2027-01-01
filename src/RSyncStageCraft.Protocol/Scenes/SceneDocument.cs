@@ -10,10 +10,11 @@ public static class SceneFormat
     /// (protocol 8) adds the human's required <c>weaponVisibility</c>. A server
     /// always writes the current format and still reads formats 1 and 2; its
     /// scene-file reader holds every document it reads as the current format,
-    /// so every document in memory and on the wire is format 4 (shared names). Older servers
+    /// so every document in memory and on the wire is format 5 (human poses). Older servers
     /// refuse a newer file whole.
     /// </summary>
-    public const int CurrentVersion = 4;
+    public const int CurrentVersion = 5;
+    public const int BodyPoseVersion = 5;
 
     /// <summary>The oldest format still read.</summary>
     public const int FirstReadableVersion = 1;

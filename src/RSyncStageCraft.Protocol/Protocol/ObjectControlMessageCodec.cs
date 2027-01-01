@@ -334,12 +334,14 @@ public sealed class ObjectControlMessageCodec
                     new(typeof(ObjectNamePatch), "objectName"),
                     new(typeof(LightPointPatch), "lightPoint"),
                     new(typeof(HumanTransformPatch), "humanTransform"),
-                    new(typeof(HumanDisplayPatch), "humanDisplay"));
+                    new(typeof(HumanDisplayPatch), "humanDisplay"),
+                    new(typeof(HumanPosePatch), "humanPose"));
         });
         var options = new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             PropertyNameCaseInsensitive = false,
+            AllowDuplicateProperties = false,
             UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
             RespectRequiredConstructorParameters = true,
             RespectNullableAnnotations = true,

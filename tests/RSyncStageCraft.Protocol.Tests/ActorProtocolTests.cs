@@ -14,9 +14,9 @@ public sealed class ActorProtocolTests
     private static readonly RscUserId Owner = new("owner");
 
     [Fact]
-    public void Protocol10IsCurrentAndEarlierProtocolsAreRefused()
+    public void Protocol11IsCurrentAndEarlierProtocolsAreRefused()
     {
-        Assert.Equal(10, ProtocolConstants.CurrentVersion);
+        Assert.Equal(11, ProtocolConstants.CurrentVersion);
         var codec = new ObjectControlMessageCodec();
         var envelope = new SessionMessageEnvelope(5, ObjectProtocolMessageType.CreateObject, Guid.NewGuid(), 1, 1, 1);
         Assert.False(codec.TryEncode(envelope, Create(), out _, out _));
@@ -249,7 +249,7 @@ public sealed class ActorProtocolTests
         Assert.Throws<ArgumentException>(() => AuthenticationMessageCodec.EncodeAuthorization(
             new AuthorizeMessage(3, 4, 5, "alice", new string('x', RscDisplayName.MaximumUtf8Bytes + 1))));
         Assert.False(AuthenticationMessageCodec.TryReadAuthorization(
-            Encoding.UTF8.GetBytes("{\"version\":1,\"status\":\"authorized\",\"sessionId\":1,\"generation\":1,\"connectionEpoch\":1,\"userId\":\" \"}"),
+            Encoding.UTF8.GetBytes("{\"version\":1,\"status\":\"authorized\",\"sessionId\":1,\"generation\":1,\"connectionEpoch\":1,\"poseCatalogRevision\":1,\"userId\":\" \"}"),
             out _));
     }
 

@@ -1235,7 +1235,7 @@ public sealed class StorageR6Tests : IDisposable
     {
         var files = Prepare(3);
         // A folder the user compressed before: its files are never touched.
-        var userFile = SeedFileIn(StorageCompressionFolders.ShardPrefix + "ff", userFolder: true);
+        var userFile = SeedUserFileOutside(files);
 
         Drain(Worker());
 
@@ -1267,7 +1267,7 @@ public sealed class StorageR6Tests : IDisposable
     public void ExplicitDecompressionCoversOnlyRscFoldersAndEndsItsRequest()
     {
         var files = Prepare(2);
-        var userFile = SeedFileIn(StorageCompressionFolders.ShardPrefix + "fe", userFolder: true);
+        var userFile = SeedUserFileOutside(files);
         compression.Compressed.Add(userFile);
         Drain(Worker());
         // As in Settings: the setting is turned off first, which clears RSC's folders' attribute (the legacy record drops them).
@@ -2199,6 +2199,16 @@ public sealed class StorageR6Tests : IDisposable
         Assert.Null(StorageWork.SettingChanged(layout, Locks(), Commit(), on: true));
         // The saved looks' own stored files are compressed too; the tests follow the cache files.
         return files;
+    }
+
+    // Ownership is per folder. Never reclassify a random RSC file's shard as the user's.
+    private string SeedUserFileOutside(List<string> managed)
+    {
+        var shard = Enumerable.Range(0, 256).Select(i => i.ToString("x2", System.Globalization.CultureInfo.InvariantCulture))
+            .First(prefix => managed.All(path => !Path.GetFileName(path).StartsWith(prefix, StringComparison.Ordinal)));
+        var userFile = SeedFileIn(StorageCompressionFolders.ShardPrefix + shard, userFolder: true);
+        Assert.All(managed, file => Assert.NotEqual(Path.GetDirectoryName(userFile), Path.GetDirectoryName(file)));
+        return userFile;
     }
 
     /// <summary>A cache file named by its hash, in its shard (or in <paramref name="shard"/>'s folder, recorded as the user's when <paramref name="userFolder"/>).</summary>

@@ -58,7 +58,7 @@ internal sealed class ActorWindow
     private readonly DistanceOrder<HumanActorState> humanOrder = new(a => a);
     private readonly ListFollow follow = new();
 
-    internal ActorWindow(PluginConnection connection, Func<ClientPlace?> location, Func<PlayerPose?> pose, SelectionCoordinator selection, MainWindowNavigation navigation)
+    internal ActorWindow(PluginConnection connection, Func<ClientPlace?> location, Func<PlayerPose?> pose, SelectionCoordinator selection, MainWindowNavigation navigation, FurnitureIcons icons)
     {
         this.navigation = navigation;
         this.connection = connection;
@@ -66,7 +66,7 @@ internal sealed class ActorWindow
         this.pose = pose;
         this.selection = selection;
         rows = connection.ActorCatalog.Entries.ToArray();
-        humans = new HumanActorsSection(connection, pose, selection);
+        humans = new HumanActorsSection(connection, pose, selection, icons);
     }
 
     /// <summary>Draws the tab's content. The main window handles scrolling over scrub fields.</summary>
